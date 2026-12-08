@@ -1,15 +1,15 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local PathfindingService = game:GetService("PathfindingService")
-local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
 
 -- Configurações e Estado
 local GUI_POSITION = UDim2.new(0.5, -160, 0.04, 0)
 local HOP_IMPULSE = 75
+local DEFAULT_FOV = camera and camera.FieldOfView or 70
 
 local currentSeat = nil
 local renderConnection = nil
@@ -66,6 +66,7 @@ local panicStopEnabled = false
 local centerSteerEnabled = false
 local softLandingEnabled = false
 local cruisingSmoothEnabled = false
+local speedFovEnabled = false
 local telemetryEnabled = true
 
 local antiRollEnabled = false
@@ -80,19 +81,6 @@ local lastAccelState = false
 local signalMode = "NONE" -- "NONE", "LEFT", "RIGHT", "HAZARD"
 local blinkTimer = 0
 local blinkOn = false
-
--- ==========================================
--- SISTEMA DE MAPEAMENTO DO MAPA + WAYPOINTS
--- ==========================================
-local isMapping = false
-local mapNodes = {}
-local savedWaypoints = {}
-local selectedWaypointIndex = 0
-local autoPilotEnabled = false
-local activeRoute = {}
-local currentRouteStep = 1
-local lastRecordedNode = nil
-local autopilotSpeed = 95
 
 -- Limpeza de instância anterior
 if playerGui:FindFirstChild("ZeroToHundredGui") then
@@ -215,7 +203,7 @@ scroll.Parent = frame
 
 local function createFullBtn(text, yPos, height, bgColor)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0.92, 0, 0, height or 30)
+	btn.Size = UDim2.new(0.92, 0, 0, height or 31)
 	btn.Position = UDim2.new(0.04, 0, 0, yPos)
 	btn.BackgroundColor3 = bgColor or Color3.fromRGB(45, 45, 62)
 	btn.Text = text
@@ -229,79 +217,38 @@ local function createFullBtn(text, yPos, height, bgColor)
 end
 
 -- ==========================================
--- SEÇÃO: MAPA COMPLETO & WAYPOINTS (TESLA GPS)
--- ==========================================
-createLabel(scroll, "GpsHeader", "MAPA COMPLETO & WAYPOINTS", UDim2.new(1, 0, 0, 16), UDim2.new(0, 0, 0, 4), Color3.fromRGB(110, 225, 255), 11, Enum.Font.GothamBlack)
-local gpsStatusLabel = createLabel(scroll, "GpsStatus", "Nós do mapa: 0 | Waypoints: 0", UDim2.new(0.92, 0, 0, 16), UDim2.new(0.04, 0, 0, 21), Color3.fromRGB(185, 195, 215), 10, Enum.Font.GothamMedium)
-
-local scanFullMapBtn = createFullBtn("ESCANEAR MAPA INTEIRO (ESTRADAS)", 40, 32, Color3.fromRGB(35, 130, 185))
-local mapRecordBtn = createFullBtn("GRAVAR ROTA AO DIRIGIR: OFF", 78, 30, Color3.fromRGB(45, 95, 160))
-
-local wpNameInput = Instance.new("TextBox")
-wpNameInput.Size = UDim2.new(0.54, 0, 0, 30)
-wpNameInput.Position = UDim2.new(0.04, 0, 0, 114)
-wpNameInput.BackgroundColor3 = Color3.fromRGB(30, 30, 44)
-wpNameInput.Text = ""
-wpNameInput.PlaceholderText = "Nome do Waypoint..."
-wpNameInput.TextColor3 = Color3.fromRGB(255, 255, 255)
-wpNameInput.PlaceholderColor3 = Color3.fromRGB(130, 130, 150)
-wpNameInput.TextSize = 11
-wpNameInput.Font = Enum.Font.GothamBold
-wpNameInput.BorderSizePixel = 0
-wpNameInput.Parent = scroll
-Instance.new("UICorner", wpNameInput).CornerRadius = UDim.new(0, 7)
-
-local saveWpBtn = Instance.new("TextButton")
-saveWpBtn.Size = UDim2.new(0.36, 0, 0, 30)
-saveWpBtn.Position = UDim2.new(0.60, 0, 0, 114)
-saveWpBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 95)
-saveWpBtn.Text = "+ SALVAR WP"
-saveWpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-saveWpBtn.TextSize = 10.5
-saveWpBtn.Font = Enum.Font.GothamBold
-saveWpBtn.BorderSizePixel = 0
-saveWpBtn.Parent = scroll
-Instance.new("UICorner", saveWpBtn).CornerRadius = UDim.new(0, 7)
-
-local selectWpBtn = createFullBtn("DESTINO: NENHUM WAYPOINT", 150, 30, Color3.fromRGB(55, 55, 78))
-local autoPilotBtn = createFullBtn("TESLA AUTOPILOT: OFF", 186, 32, Color3.fromRGB(40, 135, 90))
-local clearMapBtn = createFullBtn("LIMPAR MAPA E WAYPOINTS", 224, 28, Color3.fromRGB(120, 48, 55))
-
-createDivider(scroll, 260)
-
--- ==========================================
 -- SLIDERS
 -- ==========================================
-createLabel(scroll, "TurboTitle", "TURBO MULTIPLICADOR (1x - 5x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 268), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local turboValLabel = createLabel(scroll, "TurboValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 282), Color3.fromRGB(0, 220, 255), 12, Enum.Font.GothamBlack)
-local turboTrack, turboFill, turboKnob = createSlider(scroll, 301, 0, Color3.fromRGB(0, 170, 255))
+createLabel(scroll, "TurboTitle", "TURBO MULTIPLICADOR (1x - 5x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 6), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local turboValLabel = createLabel(scroll, "TurboValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 20), Color3.fromRGB(0, 220, 255), 12, Enum.Font.GothamBlack)
+local turboTrack, turboFill, turboKnob = createSlider(scroll, 39, 0, Color3.fromRGB(0, 170, 255))
 
-createLabel(scroll, "SuspTitle", "ALTURA DA SUSPENSÃO (-1.0 a +1.5)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 318), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local suspValLabel = createLabel(scroll, "SuspValue", "0.00 (Normal)", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 332), Color3.fromRGB(100, 255, 170), 12, Enum.Font.GothamBlack)
-local suspTrack, suspFill, suspKnob = createSlider(scroll, 351, 0.4, Color3.fromRGB(50, 210, 130))
+createLabel(scroll, "SuspTitle", "ALTURA DA SUSPENSÃO (-1.0 a +1.5)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 56), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local suspValLabel = createLabel(scroll, "SuspValue", "0.00 (Normal)", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 70), Color3.fromRGB(100, 255, 170), 12, Enum.Font.GothamBlack)
+local suspTrack, suspFill, suspKnob = createSlider(scroll, 89, 0.4, Color3.fromRGB(50, 210, 130))
 
-createLabel(scroll, "BounceSpeedTitle", "VELOCIDADE DO BOUNCE (1.0x - 5.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 368), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local bounceSpeedValLabel = createLabel(scroll, "BounceSpeedValue", "2.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 382), Color3.fromRGB(255, 200, 80), 12, Enum.Font.GothamBlack)
-local bounceSpeedTrack, bounceSpeedFill, bounceSpeedKnob = createSlider(scroll, 401, 0.25, Color3.fromRGB(225, 165, 45))
+createLabel(scroll, "BounceSpeedTitle", "VELOCIDADE DO BOUNCE (1.0x - 5.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 106), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local bounceSpeedValLabel = createLabel(scroll, "BounceSpeedValue", "2.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 120), Color3.fromRGB(255, 200, 80), 12, Enum.Font.GothamBlack)
+local bounceSpeedTrack, bounceSpeedFill, bounceSpeedKnob = createSlider(scroll, 139, 0.25, Color3.fromRGB(225, 165, 45))
 
-createLabel(scroll, "BounceDistTitle", "DISTÂNCIA DO BOUNCE (0.05 - 0.60)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 418), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local bounceDistValLabel = createLabel(scroll, "BounceDistValue", "0.12", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 432), Color3.fromRGB(255, 140, 190), 12, Enum.Font.GothamBlack)
-local bounceDistTrack, bounceDistFill, bounceDistKnob = createSlider(scroll, 451, 0.127, Color3.fromRGB(215, 95, 155))
+createLabel(scroll, "BounceDistTitle", "DISTÂNCIA DO BOUNCE (0.05 - 0.60)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 156), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local bounceDistValLabel = createLabel(scroll, "BounceDistValue", "0.12", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 170), Color3.fromRGB(255, 140, 190), 12, Enum.Font.GothamBlack)
+local bounceDistTrack, bounceDistFill, bounceDistKnob = createSlider(scroll, 189, 0.127, Color3.fromRGB(215, 95, 155))
 
-createLabel(scroll, "StiffTitle", "RIGIDEZ DA SUSPENSÃO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 468), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local stiffValLabel = createLabel(scroll, "StiffValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 482), Color3.fromRGB(160, 190, 255), 12, Enum.Font.GothamBlack)
-local stiffTrack, stiffFill, stiffKnob = createSlider(scroll, 501, 0.333, Color3.fromRGB(100, 140, 240))
+createLabel(scroll, "StiffTitle", "RIGIDEZ DA SUSPENSÃO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 206), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local stiffValLabel = createLabel(scroll, "StiffValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 220), Color3.fromRGB(160, 190, 255), 12, Enum.Font.GothamBlack)
+local stiffTrack, stiffFill, stiffKnob = createSlider(scroll, 239, 0.333, Color3.fromRGB(100, 140, 240))
 
-createLabel(scroll, "DampTitle", "AMORTECIMENTO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 518), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local dampValLabel = createLabel(scroll, "DampValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 532), Color3.fromRGB(180, 240, 160), 12, Enum.Font.GothamBlack)
-local dampTrack, dampFill, dampKnob = createSlider(scroll, 551, 0.333, Color3.fromRGB(110, 195, 110))
+createLabel(scroll, "DampTitle", "AMORTECIMENTO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 256), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local dampValLabel = createLabel(scroll, "DampValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 270), Color3.fromRGB(180, 240, 160), 12, Enum.Font.GothamBlack)
+local dampTrack, dampFill, dampKnob = createSlider(scroll, 289, 0.333, Color3.fromRGB(110, 195, 110))
 
-createDivider(scroll, 570)
+createDivider(scroll, 308)
 
--- CRUISE / VELOCIDADE DO AUTOPILOT
+-- CRUISE DE VELOCIDADE + LIMITADOR
 local cruiseInput = Instance.new("TextBox")
 cruiseInput.Size = UDim2.new(0.28, 0, 0, 30)
-cruiseInput.Position = UDim2.new(0.04, 0, 0, 578)
+cruiseInput.Position = UDim2.new(0.04, 0, 0, 316)
 cruiseInput.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
 cruiseInput.Text = tostring(targetCruiseSpeed)
 cruiseInput.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -313,7 +260,7 @@ Instance.new("UICorner", cruiseInput).CornerRadius = UDim.new(0, 7)
 
 local cruiseBtn = Instance.new("TextButton")
 cruiseBtn.Size = UDim2.new(0.62, 0, 0, 30)
-cruiseBtn.Position = UDim2.new(0.34, 0, 0, 578)
+cruiseBtn.Position = UDim2.new(0.34, 0, 0, 316)
 cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
 cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
 cruiseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -323,10 +270,10 @@ cruiseBtn.BorderSizePixel = 0
 cruiseBtn.Parent = scroll
 Instance.new("UICorner", cruiseBtn).CornerRadius = UDim.new(0, 7)
 
-createDivider(scroll, 616)
+createDivider(scroll, 354)
 
 -- BOTÕES GRANDES
-local btnY = 624
+local btnY = 362
 local function nextFullBtn(text, bgColor)
 	local b = createFullBtn(text, btnY, 31, bgColor)
 	btnY = btnY + 36
@@ -355,6 +302,7 @@ local panicStopBtn     = nextFullBtn("FRENAGEM EMERGÊNCIA [F]: OFF")
 local centerSteerBtn   = nextFullBtn("ALINHAR DIREÇÃO: OFF")
 local softLandBtn      = nextFullBtn("POUSO SUAVE: OFF")
 local smoothCruiseBtn  = nextFullBtn("MODO PASSEIO SUAVE: OFF")
+local speedFovBtn      = nextFullBtn("FOV DINÂMICO VELOCIDADE: OFF")
 
 createDivider(scroll, btnY + 4)
 local testY = btnY + 12
@@ -468,252 +416,6 @@ local function updateSignalHud(dt, car)
 
 	updateCarTurnLights(car, leftActive, rightActive)
 end
-
--- ==========================================
--- MAPEAMENTO AUTOMÁTICO DO MAPA + WAYPOINTS
--- ==========================================
-local function updateGpsLabel(customMsg)
-	if customMsg then
-		gpsStatusLabel.Text = customMsg
-		return
-	end
-	gpsStatusLabel.Text = string.format("Nós do mapa: %d | Waypoints: %d", #mapNodes, #savedWaypoints)
-end
-
-local function findNearestNodeIndex(pos)
-	local bestIdx = nil
-	local bestDist = math.huge
-	for i, nodePos in ipairs(mapNodes) do
-		local d = (nodePos - pos).Magnitude
-		if d < bestDist then
-			bestDist = d
-			bestIdx = i
-		end
-	end
-	return bestIdx, bestDist
-end
-
-local function addMapNodeIfSpaced(pos, minSpacing)
-	local spacing = minSpacing or 22
-	for _, existing in ipairs(mapNodes) do
-		if (existing - pos).Magnitude < spacing then
-			return false
-		end
-	end
-	table.insert(mapNodes, pos)
-	return true
-end
-
--- Escaneia Organizamento (Mapa Completo) / Estradas/EnfeitesEstrada e gera nós da malha viária
-local function scanFullMapRoads()
-	local orgFolder = Workspace:FindFirstChild("Organizamento (Mapa Completo)")
-	local roadsFolder = orgFolder and orgFolder:FindFirstChild("Estradas/EnfeitesEstrada")
-
-	if not roadsFolder then
-		updateGpsLabel("Pasta Estradas/EnfeitesEstrada não encontrada!")
-		return
-	end
-
-	local addedCount = 0
-	for _, desc in ipairs(roadsFolder:GetDescendants()) do
-		if desc:IsA("BasePart") then
-			-- Ignora muros e partes finas/verticais demais (postes, muros, paredes)
-			local isInsideMuros = desc:FindFirstAncestor("MUROS") ~= nil
-			local sz = desc.Size
-			local isRoadLike = (not isInsideMuros) and (math.max(sz.X, sz.Z) >= 8) and (sz.Y <= 12)
-
-			if isRoadLike then
-				local center = desc.Position + Vector3.new(0, math.max(1.5, sz.Y * 0.5 + 1.5), 0)
-				if addMapNodeIfSpaced(center, 24) then
-					addedCount = addedCount + 1
-				end
-
-				-- Se a peça de estrada/avenida for comprida, adiciona nós nas extremidades também
-				local len = math.max(sz.X, sz.Z)
-				if len >= 36 then
-					local half = (len * 0.5) - 6
-					local axisVec = (sz.X >= sz.Z) and desc.CFrame.RightVector or desc.CFrame.LookVector
-					local pA = center + (axisVec * half)
-					local pB = center - (axisVec * half)
-					if addMapNodeIfSpaced(pA, 22) then addedCount = addedCount + 1 end
-					if addMapNodeIfSpaced(pB, 22) then addedCount = addedCount + 1 end
-				end
-			end
-		end
-	end
-
-	updateGpsLabel(string.format("Mapa escaneado! +%d nós (%d total)", addedCount, #mapNodes))
-end
-
-local function buildRouteToWaypoint(startPosVec, goalPosVec)
-	local route = {}
-
-	if #mapNodes >= 2 then
-		local startIdx, startDist = findNearestNodeIndex(startPosVec)
-		local goalIdx, goalDist = findNearestNodeIndex(goalPosVec)
-
-		if startIdx and goalIdx and startDist < 260 and goalDist < 260 then
-			local n = #mapNodes
-			local dist = {}
-			local prev = {}
-			local visited = {}
-			for i = 1, n do dist[i] = math.huge end
-			dist[startIdx] = 0
-
-			for _ = 1, n do
-				local u = nil
-				local best = math.huge
-				for i = 1, n do
-					if not visited[i] and dist[i] < best then
-						best = dist[i]
-						u = i
-					end
-				end
-				if not u or u == goalIdx then break end
-				visited[u] = true
-
-				for v = 1, n do
-					if not visited[v] then
-						local edgeLen = (mapNodes[u] - mapNodes[v]).Magnitude
-						if edgeLen <= 95 then
-							local alt = dist[u] + edgeLen
-							if alt < dist[v] then
-								dist[v] = alt
-								prev[v] = u
-							end
-						end
-					end
-				end
-			end
-
-			if dist[goalIdx] < math.huge then
-				local curr = goalIdx
-				while curr do
-					table.insert(route, 1, mapNodes[curr])
-					curr = prev[curr]
-				end
-				table.insert(route, goalPosVec)
-				return route
-			end
-		end
-	end
-
-	local path = PathfindingService:CreatePath({
-		AgentRadius = 4,
-		AgentHeight = 5,
-		AgentCanJump = false,
-	})
-	local ok = pcall(function()
-		path:ComputeAsync(startPosVec, goalPosVec)
-	end)
-	if ok and path.Status == Enum.PathStatus.Success then
-		for _, wp in ipairs(path:GetWaypoints()) do
-			table.insert(route, wp.Position)
-		end
-	else
-		table.insert(route, goalPosVec)
-	end
-
-	return route
-end
-
-scanFullMapBtn.MouseButton1Click:Connect(function()
-	scanFullMapRoads()
-end)
-
-mapRecordBtn.MouseButton1Click:Connect(function()
-	isMapping = not isMapping
-	if isMapping then
-		lastRecordedNode = nil
-		mapRecordBtn.Text = "GRAVAR ROTA AO DIRIGIR: ON"
-		mapRecordBtn.BackgroundColor3 = Color3.fromRGB(215, 70, 70)
-	else
-		mapRecordBtn.Text = "GRAVAR ROTA AO DIRIGIR: OFF"
-		mapRecordBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 160)
-	end
-	updateGpsLabel()
-end)
-
-saveWpBtn.MouseButton1Click:Connect(function()
-	if not currentSeat or not currentSeat.Parent then return end
-	local mainPart = currentSeat.Parent.PrimaryPart or currentSeat
-	local wpName = wpNameInput.Text
-	if wpName == "" then
-		wpName = "Destino " .. tostring(#savedWaypoints + 1)
-	end
-	table.insert(savedWaypoints, { name = wpName, pos = mainPart.Position })
-	addMapNodeIfSpaced(mainPart.Position, 10)
-	selectedWaypointIndex = #savedWaypoints
-	selectWpBtn.Text = "DESTINO: " .. wpName
-	wpNameInput.Text = ""
-	updateGpsLabel()
-end)
-
-selectWpBtn.MouseButton1Click:Connect(function()
-	if #savedWaypoints == 0 then
-		selectWpBtn.Text = "DESTINO: NENHUM WAYPOINT"
-		return
-	end
-	selectedWaypointIndex = (selectedWaypointIndex % #savedWaypoints) + 1
-	local wp = savedWaypoints[selectedWaypointIndex]
-	selectWpBtn.Text = "DESTINO: " .. wp.name
-end)
-
-local function disableAutoPilot(msg)
-	autoPilotEnabled = false
-	activeRoute = {}
-	currentRouteStep = 1
-	if signalMode == "LEFT" or signalMode == "RIGHT" then
-		signalMode = "NONE"
-		blinkOn = false
-	end
-	autoPilotBtn.Text = "TESLA AUTOPILOT: OFF"
-	autoPilotBtn.BackgroundColor3 = Color3.fromRGB(40, 135, 90)
-	if currentSeat then
-		currentSeat.SteerFloat = 0
-		currentSeat.ThrottleFloat = 0
-	end
-	updateGpsLabel(msg)
-end
-
-autoPilotBtn.MouseButton1Click:Connect(function()
-	if autoPilotEnabled then
-		disableAutoPilot()
-		return
-	end
-	if not currentSeat or not currentSeat.Parent then return end
-	if selectedWaypointIndex == 0 or not savedWaypoints[selectedWaypointIndex] then
-		updateGpsLabel("Salve e selecione um Waypoint primeiro!")
-		return
-	end
-
-	if #mapNodes == 0 then
-		scanFullMapRoads()
-	end
-
-	local mainPart = currentSeat.Parent.PrimaryPart or currentSeat
-	local targetWp = savedWaypoints[selectedWaypointIndex]
-	activeRoute = buildRouteToWaypoint(mainPart.Position, targetWp.pos)
-	currentRouteStep = 1
-	autoPilotEnabled = true
-	cruiseEnabled = false
-	cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
-	cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
-
-	autoPilotBtn.Text = "TESLA AUTOPILOT: ON"
-	autoPilotBtn.BackgroundColor3 = Color3.fromRGB(220, 120, 30)
-	updateGpsLabel("Tesla Autopilot -> " .. targetWp.name .. " (" .. #activeRoute .. " pts)")
-end)
-
-clearMapBtn.MouseButton1Click:Connect(function()
-	disableAutoPilot()
-	mapNodes = {}
-	savedWaypoints = {}
-	selectedWaypointIndex = 0
-	lastRecordedNode = nil
-	selectWpBtn.Text = "DESTINO: NENHUM WAYPOINT"
-	updateGpsLabel("Mapa e Waypoints limpos.")
-end)
 
 -- ==========================================
 -- LÓGICA DOS SLIDERS E SUSPENSÃO
@@ -866,7 +568,7 @@ local function hopCar()
 end
 
 -- ==========================================
--- FÍSICA PRINCIPAL DO VEÍCULO + TESLA AUTOPILOT
+-- FÍSICA PRINCIPAL DO VEÍCULO
 -- ==========================================
 local function applyVehiclePhysics(seat, dt)
 	if not seat or not seat.Parent then return end
@@ -890,89 +592,6 @@ local function applyVehiclePhysics(seat, dt)
 
 	local steerLeft = UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left)
 	local steerRight = UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right)
-
-	-- GRAVAÇÃO MANUAL DE PONTOS AO DIRIGIR
-	if isMapping then
-		local nowPos = mainPart.Position
-		if not lastRecordedNode or (nowPos - lastRecordedNode).Magnitude >= 25 then
-			if addMapNodeIfSpaced(nowPos, 18) then
-				updateGpsLabel()
-			end
-			lastRecordedNode = nowPos
-		end
-	end
-
-	-- TESLA AUTOPILOT ATÉ O WAYPOINT
-	if autoPilotEnabled then
-		if isBraking then
-			disableAutoPilot("Tesla Autopilot cancelado pelo freio.")
-		elseif #activeRoute == 0 or currentRouteStep > #activeRoute then
-			mainPart.AssemblyLinearVelocity = Vector3.new(0, currentVel.Y, 0)
-			disableAutoPilot("Chegou ao destino! Alerta ligado.")
-			signalMode = "HAZARD"
-		else
-			local targetPos = activeRoute[currentRouteStep]
-			local toTarget = Vector3.new(targetPos.X - mainPart.Position.X, 0, targetPos.Z - mainPart.Position.Z)
-			local distToNode = toTarget.Magnitude
-
-			if distToNode < 16 then
-				currentRouteStep = currentRouteStep + 1
-				if currentRouteStep > #activeRoute then
-					mainPart.AssemblyLinearVelocity = Vector3.new(0, currentVel.Y, 0)
-					disableAutoPilot("Chegou ao destino! Alerta ligado.")
-					signalMode = "HAZARD"
-					return
-				end
-				targetPos = activeRoute[currentRouteStep]
-				toTarget = Vector3.new(targetPos.X - mainPart.Position.X, 0, targetPos.Z - mainPart.Position.Z)
-			end
-
-			if toTarget.Magnitude > 0.1 then
-				local desiredDir = toTarget.Unit
-				local flatForward = Vector3.new(forwardVector.X, 0, forwardVector.Z).Unit
-				local flatRight = Vector3.new(rightVector.X, 0, rightVector.Z).Unit
-
-				local sideDot = flatRight:Dot(desiredDir)
-				local forwardDot = flatForward:Dot(desiredDir)
-
-				if signalMode ~= "HAZARD" then
-					if sideDot < -0.18 then
-						signalMode = "LEFT"
-					elseif sideDot > 0.18 then
-						signalMode = "RIGHT"
-					elseif math.abs(sideDot) < 0.08 then
-						signalMode = "NONE"
-					end
-				end
-
-				local steerCmd = math.clamp(sideDot * 2.4, -1, 1)
-				if forwardDot < 0 then
-					steerCmd = (sideDot >= 0) and 1 or -1
-				end
-				seat.SteerFloat = steerCmd
-				seat.ThrottleFloat = 1
-
-				local turnFactor = math.clamp(math.abs(sideDot) * 1.35, 0, 0.72)
-				local curveTargetKmh = math.max(30, autopilotSpeed * (1 - turnFactor))
-				local targetStuds = curveTargetKmh / 0.91
-
-				local currentCFrame = car:GetPivot()
-				local lookCFrame = CFrame.lookAt(currentCFrame.Position, currentCFrame.Position + desiredDir)
-				local turnAlpha = math.clamp(3.6 * dt, 0, 1)
-				local blendedCFrame = currentCFrame:Lerp(lookCFrame, turnAlpha)
-				local _, yYaw, _ = blendedCFrame:ToEulerAnglesYXZ()
-				local _, xPitch, zRoll = currentCFrame:ToEulerAnglesYXZ()
-				car:PivotTo(CFrame.new(currentCFrame.Position) * CFrame.Angles(xPitch, yYaw, zRoll))
-
-				local horizontalVel = Vector3.new(currentVel.X, 0, currentVel.Z)
-				local accelRate = (targetStuds > horizontalVel.Magnitude) and 4.2 or 6.5
-				local newSpeed = horizontalVel.Magnitude + (targetStuds - horizontalVel.Magnitude) * math.clamp(accelRate * dt, 0, 1)
-				local moveVec = desiredDir * newSpeed
-				mainPart.AssemblyLinearVelocity = Vector3.new(moveVec.X, currentVel.Y, moveVec.Z)
-				mainPart.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-	end
 
 	-- PANIC STOP (segurar F)
 	if holdingPanic then
@@ -1006,7 +625,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- ALINHAR RODA / DIREÇÃO
-	if centerSteerEnabled and not steerLeft and not steerRight and not autoPilotEnabled then
+	if centerSteerEnabled and not steerLeft and not steerRight then
 		local angVel = mainPart.AssemblyAngularVelocity
 		mainPart.AssemblyAngularVelocity = Vector3.new(angVel.X, angVel.Y * 0.72, angVel.Z)
 	end
@@ -1023,7 +642,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- CONTRA-ESTERÇO ASSISTIDO
-	if counterSteerEnabled and currentSpeedKmh > 30 and not autoPilotEnabled then
+	if counterSteerEnabled and currentSpeedKmh > 30 then
 		local lateralSpeed = currentVel:Dot(rightVector)
 		if math.abs(lateralSpeed) > 6 and not steerLeft and not steerRight then
 			local corrYaw = math.clamp(-lateralSpeed * 0.04, -1.5, 1.5)
@@ -1032,7 +651,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- ÂNGULO DE ESTERÇO EXTRA
-	if extraLockEnabled and currentSpeedKmh > 5 and not autoPilotEnabled then
+	if extraLockEnabled and currentSpeedKmh > 5 then
 		if steerLeft then
 			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + Vector3.new(0, 1.35 * dt * 10, 0)
 		elseif steerRight then
@@ -1056,7 +675,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- TORQUE EM BAIXA, MARCHA CURTA E MARCHA LONGA
-	if isAccelerating and not cruiseEnabled and not autoPilotEnabled then
+	if isAccelerating and not cruiseEnabled then
 		if lowEndTorqueEnabled and currentSpeedKmh < 80 then
 			mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 36 * dt)
 		end
@@ -1069,7 +688,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- MODO PASSEIO SUAVE
-	if cruisingSmoothEnabled and isAccelerating and not cruiseEnabled and not autoPilotEnabled then
+	if cruisingSmoothEnabled and isAccelerating and not cruiseEnabled then
 		local targetCap = 95 / 0.91
 		local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
 		if horiz.Magnitude > targetCap then
@@ -1079,7 +698,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- CRUISE DE VELOCIDADE
-	if cruiseEnabled and not autoPilotEnabled then
+	if cruiseEnabled then
 		if isBraking then
 			cruiseEnabled = false
 			cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
@@ -1095,7 +714,7 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- TURBO E BYPASS DE VELOCIDADE
-	if isAccelerating and not cruiseEnabled and not autoPilotEnabled then
+	if isAccelerating and not cruiseEnabled then
 		if turboMultiplier > 1.0 then
 			local baseForce = 45
 			local forceMagnitude = (turboMultiplier - 1.0) * baseForce
@@ -1112,6 +731,17 @@ local function applyVehiclePhysics(seat, dt)
 		if horiz.Magnitude > maxStuds then
 			local limited = horiz.Unit * maxStuds
 			mainPart.AssemblyLinearVelocity = Vector3.new(limited.X, currentVel.Y, limited.Z)
+		end
+	end
+
+	-- FOV DINÂMICO DE VELOCIDADE
+	if camera then
+		if speedFovEnabled then
+			local boostFov = math.clamp(currentSpeedKmh * 0.08, 0, 22)
+			local targetFov = DEFAULT_FOV + boostFov
+			camera.FieldOfView = camera.FieldOfView + (targetFov - camera.FieldOfView) * math.clamp(6 * dt, 0, 1)
+		else
+			camera.FieldOfView = camera.FieldOfView + (DEFAULT_FOV - camera.FieldOfView) * math.clamp(8 * dt, 0, 1)
 		end
 	end
 
@@ -1204,6 +834,7 @@ bindToggle(panicStopBtn, function() return panicStopEnabled end, function(v) pan
 bindToggle(centerSteerBtn, function() return centerSteerEnabled end, function(v) centerSteerEnabled = v end, "ALINHAR DIREÇÃO: ON", "ALINHAR DIREÇÃO: OFF", Color3.fromRGB(85, 155, 120))
 bindToggle(softLandBtn, function() return softLandingEnabled end, function(v) softLandingEnabled = v end, "POUSO SUAVE: ON", "POUSO SUAVE: OFF", Color3.fromRGB(95, 125, 200))
 bindToggle(smoothCruiseBtn, function() return cruisingSmoothEnabled end, function(v) cruisingSmoothEnabled = v end, "MODO PASSEIO SUAVE: ON", "MODO PASSEIO SUAVE: OFF", Color3.fromRGB(75, 165, 135))
+bindToggle(speedFovBtn, function() return speedFovEnabled end, function(v) speedFovEnabled = v end, "FOV DINÂMICO VELOCIDADE: ON", "FOV DINÂMICO VELOCIDADE: OFF", Color3.fromRGB(60, 145, 205))
 
 startTestBtn.MouseButton1Click:Connect(function()
 	if testArmed or isMeasuring then
@@ -1225,7 +856,6 @@ cruiseBtn.MouseButton1Click:Connect(function()
 		local num = tonumber(cruiseInput.Text)
 		targetCruiseSpeed = (num and num > 0 and num <= 999) and math.floor(num) or targetCruiseSpeed
 		speedLimitValue = targetCruiseSpeed
-		autopilotSpeed = targetCruiseSpeed
 		cruiseInput.Text = tostring(targetCruiseSpeed)
 		cruiseBtn.Text = "CRUISE VELOCIDADE: ON"
 		cruiseBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 60)
@@ -1239,7 +869,6 @@ cruiseInput.FocusLost:Connect(function()
 	if num and num > 0 and num <= 999 then
 		targetCruiseSpeed = math.floor(num)
 		speedLimitValue = targetCruiseSpeed
-		autopilotSpeed = targetCruiseSpeed
 	else
 		cruiseInput.Text = tostring(targetCruiseSpeed)
 	end
@@ -1315,6 +944,9 @@ local function onRender(dt)
 
 	if not currentSeat or not currentSeat.Parent then
 		updateSignalHud(dt, nil)
+		if camera and math.abs(camera.FieldOfView - DEFAULT_FOV) > 0.1 then
+			camera.FieldOfView = camera.FieldOfView + (DEFAULT_FOV - camera.FieldOfView) * math.clamp(8 * dt, 0, 1)
+		end
 		return
 	end
 
@@ -1419,7 +1051,6 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 			currentSeat = seat
 			lastPos = nil
 			disableCruise()
-			disableAutoPilot()
 			stop0100Test()
 			screenGui.Enabled = true
 
@@ -1435,7 +1066,6 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 			currentSeat = nil
 			lastPos = nil
 			disableCruise()
-			disableAutoPilot()
 			stop0100Test()
 			screenGui.Enabled = false
 
