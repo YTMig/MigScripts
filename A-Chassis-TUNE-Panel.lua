@@ -4,18 +4,17 @@ local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local camera = workspace.CurrentCamera
 
 -- Configurações e Estado
 local GUI_POSITION = UDim2.new(0.5, -160, 0.04, 0)
 local HOP_IMPULSE = 75
-local DEFAULT_FOV = camera and camera.FieldOfView or 70
 
 local currentSeat = nil
 local renderConnection = nil
 local seatCheckConnection = nil
 local dragInputConnection = nil
 local inputBeganConnection = nil
+local inputEndedConnection = nil
 
 local cruiseEnabled = false
 local targetCruiseSpeed = 80
@@ -38,6 +37,9 @@ local speedSampleCount = 0
 local lastPos = nil
 
 local dragging, dragStart, startPos = false, nil, nil
+local isDraggingSlider = false
+local activeSliderUpdater = nil
+local activeSliderTrack = nil
 
 -- Variáveis dos Sliders
 local turboMultiplier = 1.0
@@ -74,6 +76,8 @@ local maybachBounceEnabled = false
 local rgbHue = 0
 local bounceTimer = 0
 local lastAccelState = false
+local antiLagCooldown = 0
+local defaultFov = (workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView) or 70
 
 -- ==========================================
 -- SETAS (Z / C) E ALERTA (X)
@@ -456,7 +460,9 @@ local function updateSuspension(percentage)
 	suspValLabel.Text = string.format("%+.2f%s", suspensionOffset, tag)
 	suspKnob.Position = UDim2.new(percentage, -9, 0.5, -9)
 	suspFill.Size = UDim2.new(percentage, 0, 1, 0)
-	if currentSeat and currentSeat.Parent then syncSuspension(currentSeat.Parent) end
+	if currentSeat and currentSeat.Parent and not maybachBounceEnabled then
+		syncSuspension(currentSeat.Parent)
+	end
 end
 
 local function updateBounceSpeed(percentage)
@@ -481,7 +487,9 @@ local function updateStiffness(percentage)
 	stiffValLabel.Text = string.format("%.1fx", stiffnessFactor)
 	stiffKnob.Position = UDim2.new(percentage, -9, 0.5, -9)
 	stiffFill.Size = UDim2.new(percentage, 0, 1, 0)
-	if currentSeat and currentSeat.Parent then syncSuspension(currentSeat.Parent) end
+	if currentSeat and currentSeat.Parent and not maybachBounceEnabled then
+		syncSuspension(currentSeat.Parent)
+	end
 end
 
 local function updateDamping(percentage)
@@ -490,39 +498,39 @@ local function updateDamping(percentage)
 	dampValLabel.Text = string.format("%.1fx", dampingFactor)
 	dampKnob.Position = UDim2.new(percentage, -9, 0.5, -9)
 	dampFill.Size = UDim2.new(percentage, 0, 1, 0)
-	if currentSeat and currentSeat.Parent then syncSuspension(currentSeat.Parent) end
+	if currentSeat and currentSeat.Parent and not maybachBounceEnabled then
+		syncSuspension(currentSeat.Parent)
+	end
 end
 
 local function resetSuspension()
 	updateSuspension(0.4)
+	updateStiffness(0.333)
+	updateDamping(0.333)
 end
 
-local function bindSlider(track, knob, onDragStart, onValueUpdate)
+local function applySliderAtPosition(track, updater, posX)
+	if not track or track.AbsoluteSize.X <= 0 then return end
+	local pct = (posX - track.AbsolutePosition.X) / track.AbsoluteSize.X
+	updater(pct)
+end
+
+local function registerSlider(track, knob, updater)
 	knob.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			onDragStart(true)
+			isDraggingSlider = true
+			activeSliderUpdater = updater
+			activeSliderTrack = track
 		end
 	end)
 	track.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			onDragStart(true)
-			local size = track.AbsoluteSize.X
-			if size > 0 then
-				onValueUpdate((input.Position.X - track.AbsolutePosition.X) / size)
-			end
+			isDraggingSlider = true
+			activeSliderUpdater = updater
+			activeSliderTrack = track
+			applySliderAtPosition(track, updater, input.Position.X)
 		end
 	end)
-end
-
-local activeDragSetter = nil
-local activeDragUpdater = nil
-
-local function registerSlider(track, knob, updater)
-	local function setDragging(v)
-		activeDragSetter = v and setDragging or nil
-		activeDragUpdater = v and updater or nil
-	end
-	bindSlider(track, knob, setDragging, updater)
 end
 
 registerSlider(turboTrack, turboKnob, updateTurbo)
@@ -532,22 +540,24 @@ registerSlider(bounceDistTrack, bounceDistKnob, updateBounceDistance)
 registerSlider(stiffTrack, stiffKnob, updateStiffness)
 registerSlider(dampTrack, dampKnob, updateDamping)
 
-UserInputService.InputEnded:Connect(function(input)
+if inputEndedConnection then inputEndedConnection:Disconnect() end
+inputEndedConnection = UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		if activeDragSetter then activeDragSetter(false) end
+		isDraggingSlider = false
+		activeSliderUpdater = nil
+		activeSliderTrack = nil
+		dragging = false
 	end
 end)
 
-UserInputService.InputChanged:Connect(function(input)
-	if activeDragUpdater and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local track = (activeDragUpdater == updateTurbo and turboTrack)
-			or (activeDragUpdater == updateSuspension and suspTrack)
-			or (activeDragUpdater == updateBounceSpeed and bounceSpeedTrack)
-			or (activeDragUpdater == updateBounceDistance and bounceDistTrack)
-			or (activeDragUpdater == updateStiffness and stiffTrack)
-			or dampTrack
-		if track.AbsoluteSize.X > 0 then
-			activeDragUpdater((input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X)
+if dragInputConnection then dragInputConnection:Disconnect() end
+dragInputConnection = UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if isDraggingSlider and activeSliderUpdater and activeSliderTrack then
+			applySliderAtPosition(activeSliderTrack, activeSliderUpdater, input.Position.X)
+		elseif dragging and dragStart and startPos then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end
 end)
@@ -555,16 +565,34 @@ end)
 -- ==========================================
 -- FUNÇÕES AUXILIARES DO VEÍCULO
 -- ==========================================
+local function getMainPart(seat)
+	if not seat then return nil end
+	if seat.Parent and seat.Parent:IsA("Model") and seat.Parent.PrimaryPart then
+		return seat.Parent.PrimaryPart
+	end
+	return seat
+end
+
 local function getPhysicalSpeed(seat)
-	if not seat then return 0 end
-	local mainPart = seat.Parent and seat.Parent.PrimaryPart or seat
+	local mainPart = getMainPart(seat)
+	if not mainPart then return 0 end
 	return math.floor(mainPart.AssemblyLinearVelocity.Magnitude * 0.91)
 end
 
 local function hopCar()
-	if not currentSeat or not currentSeat.Parent then return end
-	local mainPart = currentSeat.Parent.PrimaryPart or currentSeat
+	local mainPart = getMainPart(currentSeat)
+	if not mainPart then return end
 	mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + Vector3.new(0, HOP_IMPULSE, 0)
+end
+
+local function resetCameraFov(dt)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	if dt then
+		cam.FieldOfView = cam.FieldOfView + (defaultFov - cam.FieldOfView) * math.clamp(10 * dt, 0, 1)
+	else
+		cam.FieldOfView = defaultFov
+	end
 end
 
 -- ==========================================
@@ -574,14 +602,18 @@ local function applyVehiclePhysics(seat, dt)
 	if not seat or not seat.Parent then return end
 
 	local car = seat.Parent
-	local mainPart = car.PrimaryPart or seat
+	local mainPart = getMainPart(seat)
 	if not mainPart then return end
+
+	if antiLagCooldown > 0 then
+		antiLagCooldown = math.max(0, antiLagCooldown - dt)
+	end
 
 	seat.MaxSpeed = 9999
 
-	local forwardVector = seat.CFrame.LookVector
-	local rightVector = seat.CFrame.RightVector
-	local upVector = seat.CFrame.UpVector
+	local forwardVector = mainPart.CFrame.LookVector
+	local rightVector = mainPart.CFrame.RightVector
+	local upVector = mainPart.CFrame.UpVector
 	local currentVel = mainPart.AssemblyLinearVelocity
 	local currentSpeedKmh = getPhysicalSpeed(seat)
 
@@ -593,11 +625,13 @@ local function applyVehiclePhysics(seat, dt)
 	local steerLeft = UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left)
 	local steerRight = UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right)
 
+	local vel = currentVel
+
 	-- PANIC STOP (segurar F)
 	if holdingPanic then
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity * math.clamp(1 - (14 * dt), 0, 1)
-		if currentSpeedKmh < 3 then
-			mainPart.AssemblyLinearVelocity = Vector3.new(0, currentVel.Y, 0)
+		vel = vel * math.clamp(1 - (14 * dt), 0, 1)
+		if vel.Magnitude < 2 then
+			vel = Vector3.new(0, vel.Y, 0)
 		end
 	end
 
@@ -607,13 +641,15 @@ local function applyVehiclePhysics(seat, dt)
 		local bounceWave = math.sin(bounceTimer)
 		local rollWave = math.cos(bounceTimer * 0.5)
 		applySuspensionProps(car, suspensionOffset + (bounceWave * bounceDistance), stiffnessFactor, dampingFactor)
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + Vector3.new(0, bounceWave * (bounceDistance * 18) * dt, 0)
-		mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + (forwardVector * rollWave * (bounceDistance * 1.1) * dt) + (rightVector * bounceWave * (bounceDistance * 0.65) * dt)
+		vel = vel + Vector3.new(0, bounceWave * (bounceDistance * 18) * dt, 0)
+		mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity
+			+ (forwardVector * rollWave * (bounceDistance * 1.1) * dt)
+			+ (rightVector * bounceWave * (bounceDistance * 0.65) * dt)
 	end
 
 	-- ANTI-ROLL / DOWNFORCE
-	if antiRollEnabled and currentVel.Magnitude > 10 then
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity - Vector3.new(0, 20 * dt, 0)
+	if antiRollEnabled and vel.Magnitude > 10 then
+		vel = vel - Vector3.new(0, 20 * dt, 0)
 		local angVel = mainPart.AssemblyAngularVelocity
 		mainPart.AssemblyAngularVelocity = Vector3.new(angVel.X * 0.85, angVel.Y, angVel.Z * 0.85)
 	end
@@ -631,19 +667,19 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- POUSO SUAVE
-	if softLandingEnabled and currentVel.Y < -25 then
-		mainPart.AssemblyLinearVelocity = Vector3.new(currentVel.X, currentVel.Y * math.clamp(1 - (5 * dt), 0.2, 1), currentVel.Z)
+	if softLandingEnabled and vel.Y < -25 then
+		vel = Vector3.new(vel.X, vel.Y * math.clamp(1 - (5 * dt), 0.2, 1), vel.Z)
 	end
 
 	-- ESTABILIZADOR DE CURVA
 	if cornerGripEnabled and currentSpeedKmh > 20 and (steerLeft or steerRight) then
-		local lateralSpeed = currentVel:Dot(rightVector)
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity - (rightVector * lateralSpeed * math.clamp(4.5 * dt, 0, 0.8))
+		local lateralSpeed = vel:Dot(rightVector)
+		vel = vel - (rightVector * lateralSpeed * math.clamp(4.5 * dt, 0, 0.8))
 	end
 
 	-- CONTRA-ESTERÇO ASSISTIDO
 	if counterSteerEnabled and currentSpeedKmh > 30 then
-		local lateralSpeed = currentVel:Dot(rightVector)
+		local lateralSpeed = vel:Dot(rightVector)
 		if math.abs(lateralSpeed) > 6 and not steerLeft and not steerRight then
 			local corrYaw = math.clamp(-lateralSpeed * 0.04, -1.5, 1.5)
 			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + Vector3.new(0, corrYaw * dt * 10, 0)
@@ -660,44 +696,22 @@ local function applyVehiclePhysics(seat, dt)
 	end
 
 	-- AWD ASSIST
-	if awdAssistEnabled and isAccelerating and currentVel.Y < -2 then
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 18 * dt) + (upVector * 6 * dt)
+	if awdAssistEnabled and isAccelerating and vel.Y < -2 then
+		vel = vel + (forwardVector * 18 * dt) + (upVector * 6 * dt)
 	end
 
 	-- BOOST DE RÉ
 	if reverseBoostEnabled and isReversing and currentSpeedKmh < 90 then
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity - (forwardVector * 35 * dt)
+		vel = vel - (forwardVector * 35 * dt)
 	end
 
-	-- ANTI-LAG
-	if antiLagEnabled and isAccelerating and not lastAccelState then
-		mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 16)
+	-- ANTI-LAG (com cooldown para não disparar múltiplas vezes)
+	if antiLagEnabled and isAccelerating and not lastAccelState and antiLagCooldown <= 0 then
+		vel = vel + (forwardVector * 12)
+		antiLagCooldown = 0.6
 	end
 
-	-- TORQUE EM BAIXA, MARCHA CURTA E MARCHA LONGA
-	if isAccelerating and not cruiseEnabled then
-		if lowEndTorqueEnabled and currentSpeedKmh < 80 then
-			mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 36 * dt)
-		end
-		if shortGearEnabled and currentSpeedKmh < 140 then
-			mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 28 * dt)
-		end
-		if topEndPushEnabled and currentSpeedKmh >= 180 then
-			mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 34 * dt)
-		end
-	end
-
-	-- MODO PASSEIO SUAVE
-	if cruisingSmoothEnabled and isAccelerating and not cruiseEnabled then
-		local targetCap = 95 / 0.91
-		local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
-		if horiz.Magnitude > targetCap then
-			local capped = horiz.Unit * targetCap
-			mainPart.AssemblyLinearVelocity = Vector3.new(capped.X, currentVel.Y, capped.Z)
-		end
-	end
-
-	-- CRUISE DE VELOCIDADE
+	-- CRUISE DE VELOCIDADE vs ACELERAÇÃO MANUAL
 	if cruiseEnabled then
 		if isBraking then
 			cruiseEnabled = false
@@ -705,43 +719,67 @@ local function applyVehiclePhysics(seat, dt)
 			cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
 		else
 			local targetStuds = targetCruiseSpeed / 0.91
-			local horizontalVel = Vector3.new(currentVel.X, 0, currentVel.Z)
+			local horizontalVel = Vector3.new(vel.X, 0, vel.Z)
 			local currentStuds = horizontalVel.Magnitude
 			local newStuds = currentStuds + (targetStuds - currentStuds) * math.clamp(4 * dt, 0, 1)
-			local desiredHorizontalVel = Vector3.new(forwardVector.X, 0, forwardVector.Z).Unit * newStuds
-			mainPart.AssemblyLinearVelocity = Vector3.new(desiredHorizontalVel.X, currentVel.Y, desiredHorizontalVel.Z)
+			local flatForward = Vector3.new(forwardVector.X, 0, forwardVector.Z)
+			if flatForward.Magnitude > 0.001 then
+				local desiredHorizontalVel = flatForward.Unit * newStuds
+				vel = Vector3.new(desiredHorizontalVel.X, vel.Y, desiredHorizontalVel.Z)
+			end
 		end
-	end
-
-	-- TURBO E BYPASS DE VELOCIDADE
-	if isAccelerating and not cruiseEnabled then
+	elseif isAccelerating then
+		local accelRate = 0
+		if lowEndTorqueEnabled and currentSpeedKmh < 80 then
+			accelRate = accelRate + 36
+		end
+		if shortGearEnabled and currentSpeedKmh < 140 then
+			accelRate = accelRate + 28
+		end
+		if topEndPushEnabled and currentSpeedKmh >= 180 then
+			accelRate = accelRate + 34
+		end
 		if turboMultiplier > 1.0 then
-			local baseForce = 45
-			local forceMagnitude = (turboMultiplier - 1.0) * baseForce
-			mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * forceMagnitude * dt)
+			accelRate = accelRate + ((turboMultiplier - 1.0) * 45)
 		elseif currentSpeedKmh >= 180 then
-			mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + (forwardVector * 2.5)
+			accelRate = accelRate + 15
+		end
+
+		if accelRate > 0 then
+			vel = vel + (forwardVector * accelRate * dt)
+		end
+
+		if cruisingSmoothEnabled then
+			local targetCap = 95 / 0.91
+			local horiz = Vector3.new(vel.X, 0, vel.Z)
+			if horiz.Magnitude > targetCap then
+				local capped = horiz.Unit * targetCap
+				vel = Vector3.new(capped.X, vel.Y, capped.Z)
+			end
 		end
 	end
 
 	-- LIMITADOR DE VELOCIDADE
 	if speedLimiterEnabled and speedLimitValue > 0 then
 		local maxStuds = speedLimitValue / 0.91
-		local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
+		local horiz = Vector3.new(vel.X, 0, vel.Z)
 		if horiz.Magnitude > maxStuds then
 			local limited = horiz.Unit * maxStuds
-			mainPart.AssemblyLinearVelocity = Vector3.new(limited.X, currentVel.Y, limited.Z)
+			vel = Vector3.new(limited.X, vel.Y, limited.Z)
 		end
 	end
 
+	mainPart.AssemblyLinearVelocity = vel
+
 	-- FOV DINÂMICO DE VELOCIDADE
-	if camera then
+	local cam = workspace.CurrentCamera
+	if cam then
 		if speedFovEnabled then
 			local boostFov = math.clamp(currentSpeedKmh * 0.08, 0, 22)
-			local targetFov = DEFAULT_FOV + boostFov
-			camera.FieldOfView = camera.FieldOfView + (targetFov - camera.FieldOfView) * math.clamp(6 * dt, 0, 1)
+			local targetFov = defaultFov + boostFov
+			cam.FieldOfView = cam.FieldOfView + (targetFov - cam.FieldOfView) * math.clamp(6 * dt, 0, 1)
 		else
-			camera.FieldOfView = camera.FieldOfView + (DEFAULT_FOV - camera.FieldOfView) * math.clamp(8 * dt, 0, 1)
+			resetCameraFov(dt)
 		end
 	end
 
@@ -771,12 +809,13 @@ end
 flipBtn.MouseButton1Click:Connect(function()
 	if not currentSeat or not currentSeat.Parent then return end
 	local car = currentSeat.Parent
+	local mainPart = getMainPart(currentSeat)
 	local currentPos = car:GetPivot().Position
 	local _, yRot, _ = car:GetPivot():ToEulerAnglesYXZ()
 	car:PivotTo(CFrame.new(currentPos + Vector3.new(0, 4, 0)) * CFrame.Angles(0, yRot, 0))
-	if car.PrimaryPart then
-		car.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
-		car.PrimaryPart.AssemblyAngularVelocity = Vector3.zero
+	if mainPart then
+		mainPart.AssemblyLinearVelocity = Vector3.zero
+		mainPart.AssemblyAngularVelocity = Vector3.zero
 	end
 end)
 
@@ -834,7 +873,11 @@ bindToggle(panicStopBtn, function() return panicStopEnabled end, function(v) pan
 bindToggle(centerSteerBtn, function() return centerSteerEnabled end, function(v) centerSteerEnabled = v end, "ALINHAR DIREÇÃO: ON", "ALINHAR DIREÇÃO: OFF", Color3.fromRGB(85, 155, 120))
 bindToggle(softLandBtn, function() return softLandingEnabled end, function(v) softLandingEnabled = v end, "POUSO SUAVE: ON", "POUSO SUAVE: OFF", Color3.fromRGB(95, 125, 200))
 bindToggle(smoothCruiseBtn, function() return cruisingSmoothEnabled end, function(v) cruisingSmoothEnabled = v end, "MODO PASSEIO SUAVE: ON", "MODO PASSEIO SUAVE: OFF", Color3.fromRGB(75, 165, 135))
-bindToggle(speedFovBtn, function() return speedFovEnabled end, function(v) speedFovEnabled = v end, "FOV DINÂMICO VELOCIDADE: ON", "FOV DINÂMICO VELOCIDADE: OFF", Color3.fromRGB(60, 145, 205))
+bindToggle(speedFovBtn, function() return speedFovEnabled end, function(v) speedFovEnabled = v end, "FOV DINÂMICO VELOCIDADE: ON", "FOV DINÂMICO VELOCIDADE: OFF", Color3.fromRGB(60, 145, 205), function(v)
+	if not v then
+		resetCameraFov()
+	end
+end)
 
 startTestBtn.MouseButton1Click:Connect(function()
 	if testArmed or isMeasuring then
@@ -911,22 +954,6 @@ frame.InputBegan:Connect(function(input)
 		dragging = true
 		dragStart = input.Position
 		startPos = frame.Position
-
-		local endConn
-		endConn = input.Changed:Connect(function()
-			if input.UserInputState == Enum.UserInputState.End then
-				dragging = false
-				endConn:Disconnect()
-			end
-		end)
-	end
-end)
-
-if dragInputConnection then dragInputConnection:Disconnect() end
-dragInputConnection = UserInputService.InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = input.Position - dragStart
-		frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 	end
 end)
 
@@ -944,24 +971,24 @@ local function onRender(dt)
 
 	if not currentSeat or not currentSeat.Parent then
 		updateSignalHud(dt, nil)
-		if camera and math.abs(camera.FieldOfView - DEFAULT_FOV) > 0.1 then
-			camera.FieldOfView = camera.FieldOfView + (DEFAULT_FOV - camera.FieldOfView) * math.clamp(8 * dt, 0, 1)
-		end
+		resetCameraFov(dt)
 		return
 	end
 
 	updateSignalHud(dt, currentSeat.Parent)
 	applyVehiclePhysics(currentSeat, dt)
 
-	local mainPart = currentSeat.Parent.PrimaryPart or currentSeat
-	local nowPos = mainPart.Position
-	if lastPos then
-		local stepDist = (nowPos - lastPos).Magnitude * 0.28
-		if stepDist < 20 then
-			totalDistanceMeters = totalDistanceMeters + stepDist
+	local mainPart = getMainPart(currentSeat)
+	local nowPos = mainPart and mainPart.Position
+	if nowPos then
+		if lastPos then
+			local stepDist = (nowPos - lastPos).Magnitude * 0.28
+			if stepDist < 20 then
+				totalDistanceMeters = totalDistanceMeters + stepDist
+			end
 		end
+		lastPos = nowPos
 	end
-	lastPos = nowPos
 
 	local speedKmh = getPhysicalSpeed(currentSeat)
 	speedLabel.Text = string.format("%d km/h", speedKmh)
@@ -1050,9 +1077,14 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 		if currentSeat ~= seat then
 			currentSeat = seat
 			lastPos = nil
+			antiLagCooldown = 0
 			disableCruise()
 			stop0100Test()
 			screenGui.Enabled = true
+
+			if workspace.CurrentCamera then
+				defaultFov = workspace.CurrentCamera.FieldOfView
+			end
 
 			if suspensionOffset ~= 0 or stiffnessFactor ~= 1 or dampingFactor ~= 1 then
 				syncSuspension(seat.Parent)
@@ -1065,8 +1097,14 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 		if currentSeat then
 			currentSeat = nil
 			lastPos = nil
+			antiLagCooldown = 0
+			isDraggingSlider = false
+			activeSliderUpdater = nil
+			activeSliderTrack = nil
+			dragging = false
 			disableCruise()
 			stop0100Test()
+			resetCameraFov()
 			screenGui.Enabled = false
 
 			if renderConnection then
