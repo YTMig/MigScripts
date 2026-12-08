@@ -5,6 +5,11 @@ local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
+-- Limpeza segura de execução anterior (evita duplicar teclas e loops)
+if _G.MigScriptsAChassisCleanup then
+	pcall(_G.MigScriptsAChassisCleanup)
+end
+
 -- Configurações e Estado
 local GUI_POSITION = UDim2.new(0.5, -160, 0.04, 0)
 local HOP_IMPULSE = 75
@@ -28,6 +33,7 @@ local lastTime200 = 0
 local bestTime200 = nil
 local reached100 = false
 local readyToStart = false
+local reachedLaunchSpeed = false
 local topSpeedRecord = 0
 
 -- Telemetria
@@ -49,7 +55,7 @@ local bounceSpeed = 2.0
 local bounceDistance = 0.12
 local stiffnessFactor = 1.0
 local dampingFactor = 1.0
-local speedLimitValue = 0
+local speedLimitValue = targetCruiseSpeed
 local isMinimized = false
 
 -- Estados das Funções
@@ -79,12 +85,22 @@ local lastAccelState = false
 local antiLagCooldown = 0
 local defaultFov = (workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView) or 70
 
+-- Cache de peças do veículo atual (mantém todas as funções sem queda de FPS)
+local carCache = {
+	car = nil,
+	springs = {},
+	constraints = {},
+	turnLights = {}
+}
+
 -- ==========================================
 -- SETAS (Z / C) E ALERTA (X)
 -- ==========================================
 local signalMode = "NONE" -- "NONE", "LEFT", "RIGHT", "HAZARD"
 local blinkTimer = 0
 local blinkOn = false
+local lastAppliedLeft = nil
+local lastAppliedRight = nil
 
 -- Limpeza de instância anterior
 if playerGui:FindFirstChild("ZeroToHundredGui") then
@@ -254,10 +270,12 @@ local cruiseInput = Instance.new("TextBox")
 cruiseInput.Size = UDim2.new(0.28, 0, 0, 30)
 cruiseInput.Position = UDim2.new(0.04, 0, 0, 316)
 cruiseInput.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
+cruiseInput.PlaceholderText = "km/h"
 cruiseInput.Text = tostring(targetCruiseSpeed)
 cruiseInput.TextColor3 = Color3.fromRGB(255, 255, 255)
 cruiseInput.TextSize = 12
 cruiseInput.Font = Enum.Font.GothamBold
+cruiseInput.ClearTextOnFocus = false
 cruiseInput.BorderSizePixel = 0
 cruiseInput.Parent = scroll
 Instance.new("UICorner", cruiseInput).CornerRadius = UDim.new(0, 7)
@@ -325,8 +343,56 @@ local bestTime200Label = createLabel(scroll, "Best200", "0-200 Melhor: --", UDim
 
 local resetBtn = createFullBtn("RESETAR TEMPOS, DISTÂNCIA E TOP", testY + 166, 30, Color3.fromRGB(45, 45, 60))
 
-scroll.CanvasSize = UDim2.new(0, 0, 0, testY + 210)
+scroll.CanvasSize = UDim2.new(0, 0, 0, testY + 215)
 frame.Size = EXPANDED_SIZE
+
+-- ==========================================
+-- CACHE DE PEÇAS DO VEÍCULO (ZERO LAG)
+-- ==========================================
+local function buildCarCache(car)
+	carCache.car = car
+	table.clear(carCache.springs)
+	table.clear(carCache.constraints)
+	table.clear(carCache.turnLights)
+	lastAppliedLeft = nil
+	lastAppliedRight = nil
+
+	if not car then return end
+
+	for _, inst in ipairs(car:GetDescendants()) do
+		if inst:IsA("SpringConstraint") then
+			if not inst:GetAttribute("OrigLength") then inst:SetAttribute("OrigLength", inst.FreeLength) end
+			if not inst:GetAttribute("OrigStiffness") then inst:SetAttribute("OrigStiffness", inst.Stiffness) end
+			if not inst:GetAttribute("OrigDamping") then inst:SetAttribute("OrigDamping", inst.Damping) end
+			table.insert(carCache.springs, inst)
+		elseif inst:IsA("CylindricalConstraint") or inst:IsA("PrismaticConstraint") then
+			if not inst:GetAttribute("OrigTarget") then inst:SetAttribute("OrigTarget", inst.TargetPosition) end
+			table.insert(carCache.constraints, inst)
+		elseif inst:IsA("BasePart") then
+			local n = string.lower(inst.Name)
+			local isTurn = string.find(n, "blinker") or string.find(n, "indicator") or string.find(n, "seta") or string.find(n, "turn") or string.find(n, "hazard")
+			if isTurn then
+				local isLeft = string.find(n, "left") or string.find(n, "esq") or string.find(n, "turnl") or (string.match(n, "_l$") ~= nil) or (string.find(n, "_l_") ~= nil)
+				local isRight = string.find(n, "right") or string.find(n, "dir") or string.find(n, "turnr") or (string.match(n, "_r$") ~= nil) or (string.find(n, "_r_") ~= nil)
+				if isLeft or isRight then
+					table.insert(carCache.turnLights, {
+						part = inst,
+						isLeft = isLeft,
+						isRight = isRight,
+						origColor = inst.Color,
+						origMaterial = inst.Material
+					})
+				end
+			end
+		end
+	end
+end
+
+local function ensureCarCache(car)
+	if car and carCache.car ~= car then
+		buildCarCache(car)
+	end
+end
 
 -- ==========================================
 -- BARRINHA DE MINIMIZAR / REABRIR
@@ -360,29 +426,31 @@ local function setSignalMode(mode)
 		blinkTimer = 0
 	else
 		signalMode = mode
-		blinkTimer = 0.45
+		blinkTimer = 0
 		blinkOn = true
 	end
+	lastAppliedLeft = nil
+	lastAppliedRight = nil
 end
 
 local function updateCarTurnLights(car, showLeft, showRight)
 	if not car then return end
+	ensureCarCache(car)
+	if lastAppliedLeft == showLeft and lastAppliedRight == showRight then return end
+	lastAppliedLeft = showLeft
+	lastAppliedRight = showRight
+
 	local amber = Color3.fromRGB(255, 155, 0)
-	local offColor = Color3.fromRGB(60, 60, 65)
-
-	for _, part in ipairs(car:GetDescendants()) do
-		if part:IsA("BasePart") then
-			local n = string.lower(part.Name)
-			local isLeft = string.find(n, "left") or string.find(n, "esq") or string.find(n, "_l") or string.find(n, "turnl")
-			local isRight = string.find(n, "right") or string.find(n, "dir") or string.find(n, "_r") or string.find(n, "turnr")
-			local isTurn = string.find(n, "blinker") or string.find(n, "indicator") or string.find(n, "seta") or string.find(n, "turn") or string.find(n, "hazard")
-
-			if isTurn and (isLeft or isRight) then
-				local active = (isLeft and showLeft) or (isRight and showRight)
-				part.Color = active and amber or offColor
-				if part.Material == Enum.Material.Neon then
-					part.Material = active and Enum.Material.Neon or Enum.Material.SmoothPlastic
-				end
+	for _, item in ipairs(carCache.turnLights) do
+		local part = item.part
+		if part and part.Parent then
+			local active = (item.isLeft and showLeft) or (item.isRight and showRight)
+			if active then
+				part.Color = amber
+				part.Material = Enum.Material.Neon
+			else
+				part.Color = item.origColor
+				part.Material = item.origMaterial
 			end
 		end
 	end
@@ -426,17 +494,19 @@ end
 -- ==========================================
 local function applySuspensionProps(car, offset, stiff, damp)
 	if not car then return end
-	for _, inst in ipairs(car:GetDescendants()) do
-		if inst:IsA("SpringConstraint") then
-			if not inst:GetAttribute("OrigLength") then inst:SetAttribute("OrigLength", inst.FreeLength) end
-			if not inst:GetAttribute("OrigStiffness") then inst:SetAttribute("OrigStiffness", inst.Stiffness) end
-			if not inst:GetAttribute("OrigDamping") then inst:SetAttribute("OrigDamping", inst.Damping) end
-			inst.FreeLength = math.max(0.15, inst:GetAttribute("OrigLength") + offset)
-			inst.Stiffness = inst:GetAttribute("OrigStiffness") * stiff
-			inst.Damping = inst:GetAttribute("OrigDamping") * damp
-		elseif inst:IsA("CylindricalConstraint") or inst:IsA("PrismaticConstraint") then
-			if not inst:GetAttribute("OrigTarget") then inst:SetAttribute("OrigTarget", inst.TargetPosition) end
-			inst.TargetPosition = inst:GetAttribute("OrigTarget") + offset
+	ensureCarCache(car)
+
+	for _, inst in ipairs(carCache.springs) do
+		if inst and inst.Parent then
+			inst.FreeLength = math.max(0.15, (inst:GetAttribute("OrigLength") or inst.FreeLength) + offset)
+			inst.Stiffness = (inst:GetAttribute("OrigStiffness") or inst.Stiffness) * stiff
+			inst.Damping = (inst:GetAttribute("OrigDamping") or inst.Damping) * damp
+		end
+	end
+
+	for _, inst in ipairs(carCache.constraints) do
+		if inst and inst.Parent then
+			inst.TargetPosition = (inst:GetAttribute("OrigTarget") or inst.TargetPosition) + offset
 		end
 	end
 end
@@ -540,7 +610,6 @@ registerSlider(bounceDistTrack, bounceDistKnob, updateBounceDistance)
 registerSlider(stiffTrack, stiffKnob, updateStiffness)
 registerSlider(dampTrack, dampKnob, updateDamping)
 
-if inputEndedConnection then inputEndedConnection:Disconnect() end
 inputEndedConnection = UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		isDraggingSlider = false
@@ -550,7 +619,6 @@ inputEndedConnection = UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
-if dragInputConnection then dragInputConnection:Disconnect() end
 dragInputConnection = UserInputService.InputChanged:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 		if isDraggingSlider and activeSliderUpdater and activeSliderTrack then
@@ -576,13 +644,16 @@ end
 local function getPhysicalSpeed(seat)
 	local mainPart = getMainPart(seat)
 	if not mainPart then return 0 end
-	return math.floor(mainPart.AssemblyLinearVelocity.Magnitude * 0.91)
+	local vel = mainPart.AssemblyLinearVelocity
+	local horizontalMag = Vector3.new(vel.X, 0, vel.Z).Magnitude
+	return math.floor(horizontalMag * 0.91)
 end
 
 local function hopCar()
 	local mainPart = getMainPart(currentSeat)
 	if not mainPart then return end
-	mainPart.AssemblyLinearVelocity = mainPart.AssemblyLinearVelocity + Vector3.new(0, HOP_IMPULSE, 0)
+	local vel = mainPart.AssemblyLinearVelocity
+	mainPart.AssemblyLinearVelocity = Vector3.new(vel.X, math.max(vel.Y, 0) + HOP_IMPULSE, vel.Z)
 end
 
 local function resetCameraFov(dt)
@@ -592,6 +663,18 @@ local function resetCameraFov(dt)
 		cam.FieldOfView = cam.FieldOfView + (defaultFov - cam.FieldOfView) * math.clamp(10 * dt, 0, 1)
 	else
 		cam.FieldOfView = defaultFov
+	end
+end
+
+local function updateLimiterVisual()
+	if speedLimiterEnabled then
+		limiterBtn.Text = string.format("LIMITADOR (%d km/h): ON", speedLimitValue)
+		limiterBtn.BackgroundColor3 = Color3.fromRGB(200, 75, 75)
+		limiterBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	else
+		limiterBtn.Text = "LIMITADOR DE VELOCIDADE: OFF"
+		limiterBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 62)
+		limiterBtn.TextColor3 = Color3.fromRGB(220, 220, 235)
 	end
 end
 
@@ -635,7 +718,7 @@ local function applyVehiclePhysics(seat, dt)
 		end
 	end
 
-	-- MERCEDES MAYBACH BOUNCE MODE
+	-- MERCEDES MAYBACH BOUNCE MODE (agora usando cache sem queda de FPS)
 	if maybachBounceEnabled then
 		bounceTimer = bounceTimer + dt * (1.6 * bounceSpeed)
 		local bounceWave = math.sin(bounceTimer)
@@ -677,21 +760,21 @@ local function applyVehiclePhysics(seat, dt)
 		vel = vel - (rightVector * lateralSpeed * math.clamp(4.5 * dt, 0, 0.8))
 	end
 
-	-- CONTRA-ESTERÇO ASSISTIDO
+	-- CONTRA-ESTERÇO ASSISTIDO (no eixo UpVector do carro)
 	if counterSteerEnabled and currentSpeedKmh > 30 then
 		local lateralSpeed = vel:Dot(rightVector)
 		if math.abs(lateralSpeed) > 6 and not steerLeft and not steerRight then
 			local corrYaw = math.clamp(-lateralSpeed * 0.04, -1.5, 1.5)
-			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + Vector3.new(0, corrYaw * dt * 10, 0)
+			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + (upVector * corrYaw * dt * 10)
 		end
 	end
 
-	-- ÂNGULO DE ESTERÇO EXTRA
+	-- ÂNGULO DE ESTERÇO EXTRA (no eixo UpVector do carro)
 	if extraLockEnabled and currentSpeedKmh > 5 then
 		if steerLeft then
-			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + Vector3.new(0, 1.35 * dt * 10, 0)
+			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + (upVector * 1.35 * dt * 10)
 		elseif steerRight then
-			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity - Vector3.new(0, 1.35 * dt * 10, 0)
+			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity - (upVector * 1.35 * dt * 10)
 		end
 	end
 
@@ -794,6 +877,7 @@ local function stop0100Test()
 	isMeasuring = false
 	readyToStart = false
 	reached100 = false
+	reachedLaunchSpeed = false
 	startTestBtn.Text = "INICIAR TESTE 0-100 / 200"
 	startTestBtn.BackgroundColor3 = Color3.fromRGB(0, 122, 255)
 	status0100Label.Text = "Pronto para medir"
@@ -809,13 +893,14 @@ end
 flipBtn.MouseButton1Click:Connect(function()
 	if not currentSeat or not currentSeat.Parent then return end
 	local car = currentSeat.Parent
-	local mainPart = getMainPart(currentSeat)
 	local currentPos = car:GetPivot().Position
 	local _, yRot, _ = car:GetPivot():ToEulerAnglesYXZ()
-	car:PivotTo(CFrame.new(currentPos + Vector3.new(0, 4, 0)) * CFrame.Angles(0, yRot, 0))
-	if mainPart then
-		mainPart.AssemblyLinearVelocity = Vector3.zero
-		mainPart.AssemblyAngularVelocity = Vector3.zero
+	car:PivotTo(CFrame.new(currentPos + Vector3.new(0, 5, 0)) * CFrame.Angles(0, yRot, 0))
+	for _, part in ipairs(car:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
 	end
 end)
 
@@ -863,7 +948,16 @@ bindToggle(shortGearBtn, function() return shortGearEnabled end, function(v) sho
 bindToggle(topPushBtn, function() return topEndPushEnabled end, function(v) topEndPushEnabled = v end, "MARCHA LONGA (FINAL ALTA): ON", "MARCHA LONGA (FINAL ALTA): OFF", Color3.fromRGB(45, 145, 220))
 bindToggle(antiLagBtn, function() return antiLagEnabled end, function(v) antiLagEnabled = v end, "ANTI-LAG (RESPOSTA RÁPIDA): ON", "ANTI-LAG (RESPOSTA RÁPIDA): OFF", Color3.fromRGB(165, 85, 215))
 bindToggle(awdBtn, function() return awdAssistEnabled end, function(v) awdAssistEnabled = v end, "AWD ASSIST (TRAÇÃO): ON", "AWD ASSIST (TRAÇÃO): OFF", Color3.fromRGB(55, 165, 110))
-bindToggle(limiterBtn, function() return speedLimiterEnabled end, function(v) speedLimiterEnabled = v; speedLimitValue = targetCruiseSpeed end, "LIMITADOR DE VELOCIDADE: ON", "LIMITADOR DE VELOCIDADE: OFF", Color3.fromRGB(200, 75, 75))
+bindToggle(limiterBtn, function() return speedLimiterEnabled end, function(v)
+	speedLimiterEnabled = v
+	local num = tonumber(cruiseInput.Text)
+	if num and num > 0 and num <= 999 then
+		targetCruiseSpeed = math.floor(num)
+	end
+	speedLimitValue = targetCruiseSpeed
+end, "LIMITADOR DE VELOCIDADE: ON", "LIMITADOR DE VELOCIDADE: OFF", Color3.fromRGB(200, 75, 75), function()
+	updateLimiterVisual()
+end)
 bindToggle(revBoostBtn, function() return reverseBoostEnabled end, function(v) reverseBoostEnabled = v end, "BOOST DE RÉ: ON", "BOOST DE RÉ: OFF", Color3.fromRGB(185, 120, 45))
 bindToggle(cornerGripBtn, function() return cornerGripEnabled end, function(v) cornerGripEnabled = v end, "ESTABILIZADOR DE CURVA: ON", "ESTABILIZADOR DE CURVA: OFF", Color3.fromRGB(40, 165, 155))
 bindToggle(counterSteerBtn, function() return counterSteerEnabled end, function(v) counterSteerEnabled = v end, "CONTRA-ESTERÇO ASSISTIDO: ON", "CONTRA-ESTERÇO ASSISTIDO: OFF", Color3.fromRGB(65, 130, 210))
@@ -885,6 +979,9 @@ startTestBtn.MouseButton1Click:Connect(function()
 	else
 		testArmed = true
 		reached100 = false
+		readyToStart = false
+		reachedLaunchSpeed = false
+		timerLabel.Text = "0.000 s"
 		startTestBtn.Text = "CANCELAR TESTE"
 		startTestBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 60)
 		status0100Label.Text = "Pare o carro completamente..."
@@ -902,8 +999,20 @@ cruiseBtn.MouseButton1Click:Connect(function()
 		cruiseInput.Text = tostring(targetCruiseSpeed)
 		cruiseBtn.Text = "CRUISE VELOCIDADE: ON"
 		cruiseBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 60)
+		updateLimiterVisual()
 	else
 		disableCruise()
+	end
+end)
+
+cruiseInput:GetPropertyChangedSignal("Text"):Connect(function()
+	local num = tonumber(cruiseInput.Text)
+	if num and num > 0 and num <= 999 then
+		targetCruiseSpeed = math.floor(num)
+		speedLimitValue = targetCruiseSpeed
+		if speedLimiterEnabled then
+			updateLimiterVisual()
+		end
 	end
 end)
 
@@ -912,9 +1021,11 @@ cruiseInput.FocusLost:Connect(function()
 	if num and num > 0 and num <= 999 then
 		targetCruiseSpeed = math.floor(num)
 		speedLimitValue = targetCruiseSpeed
+		cruiseInput.Text = tostring(targetCruiseSpeed)
 	else
 		cruiseInput.Text = tostring(targetCruiseSpeed)
 	end
+	updateLimiterVisual()
 end)
 
 resetBtn.MouseButton1Click:Connect(function()
@@ -935,7 +1046,6 @@ resetBtn.MouseButton1Click:Connect(function()
 end)
 
 -- Teclas de atalho: N (Pular), Z (Seta Esq), C (Seta Dir), X (Alerta)
-if inputBeganConnection then inputBeganConnection:Disconnect() end
 inputBeganConnection = UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed or UserInputService:GetFocusedTextBox() or not currentSeat then return end
 	if input.KeyCode == Enum.KeyCode.N then
@@ -960,7 +1070,9 @@ end)
 -- ==========================================
 -- LOOP PRINCIPAL (RENDER STEPPED)
 -- ==========================================
-local function onRender(dt)
+local function onRender(rawDt)
+	local dt = math.clamp(rawDt, 0.001, 0.05)
+
 	rgbHue = (rgbHue + dt * 0.25) % 1
 	local rgbColor = Color3.fromHSV(rgbHue, 0.85, 1)
 
@@ -1008,6 +1120,13 @@ local function onRender(dt)
 
 	if testArmed then
 		if speedKmh == 0 then
+			if isMeasuring and reachedLaunchSpeed then
+				-- Aborta e reinicia automaticamente se o carro parou no meio do teste
+				isMeasuring = false
+				reached100 = false
+				reachedLaunchSpeed = false
+				timerLabel.Text = "0.000 s"
+			end
 			readyToStart = true
 			if not isMeasuring then
 				status0100Label.Text = "PRONTO! Acelere!"
@@ -1021,12 +1140,17 @@ local function onRender(dt)
 		if readyToStart and speedKmh > 1 and not isMeasuring then
 			isMeasuring = true
 			reached100 = false
+			reachedLaunchSpeed = false
 			startTime = os.clock()
 			status0100Label.Text = "Medindo 0-100 / 200..."
 			status0100Label.TextColor3 = Color3.fromRGB(255, 200, 50)
 		end
 
 		if isMeasuring then
+			if speedKmh >= 10 then
+				reachedLaunchSpeed = true
+			end
+
 			local elapsed = os.clock() - startTime
 			timerLabel.Text = string.format("%.3f s", elapsed)
 
@@ -1045,6 +1169,7 @@ local function onRender(dt)
 				isMeasuring = false
 				testArmed = false
 				readyToStart = false
+				reachedLaunchSpeed = false
 				lastTime200 = elapsed
 
 				if not bestTime200 or lastTime200 < bestTime200 then
@@ -1067,7 +1192,6 @@ end
 -- ==========================================
 -- CICLO DE VIDA DO ASSENTO
 -- ==========================================
-if seatCheckConnection then seatCheckConnection:Disconnect() end
 seatCheckConnection = RunService.Heartbeat:Connect(function()
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1078,6 +1202,7 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 			currentSeat = seat
 			lastPos = nil
 			antiLagCooldown = 0
+			buildCarCache(seat.Parent)
 			disableCruise()
 			stop0100Test()
 			screenGui.Enabled = true
@@ -1095,6 +1220,7 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 		end
 	else
 		if currentSeat then
+			updateCarTurnLights(currentSeat.Parent, false, false)
 			currentSeat = nil
 			lastPos = nil
 			antiLagCooldown = 0
@@ -1114,3 +1240,12 @@ seatCheckConnection = RunService.Heartbeat:Connect(function()
 		end
 	end
 end)
+
+_G.MigScriptsAChassisCleanup = function()
+	if renderConnection then renderConnection:Disconnect() end
+	if seatCheckConnection then seatCheckConnection:Disconnect() end
+	if dragInputConnection then dragInputConnection:Disconnect() end
+	if inputBeganConnection then inputBeganConnection:Disconnect() end
+	if inputEndedConnection then inputEndedConnection:Disconnect() end
+	if screenGui then screenGui:Destroy() end
+end
