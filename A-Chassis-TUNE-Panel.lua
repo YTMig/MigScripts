@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local PathfindingService = game:GetService("PathfindingService")
+local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -81,7 +82,7 @@ local blinkTimer = 0
 local blinkOn = false
 
 -- ==========================================
--- SISTEMA DE MAPEAMENTO E WAYPOINTS (TESLA GPS)
+-- SISTEMA DE MAPEAMENTO DO MAPA + WAYPOINTS
 -- ==========================================
 local isMapping = false
 local mapNodes = {}
@@ -228,16 +229,17 @@ local function createFullBtn(text, yPos, height, bgColor)
 end
 
 -- ==========================================
--- SEÇÃO: TESLA AUTOPILOT & WAYPOINTS
+-- SEÇÃO: MAPA COMPLETO & WAYPOINTS (TESLA GPS)
 -- ==========================================
-createLabel(scroll, "GpsHeader", "TESLA AUTOPILOT & WAYPOINTS", UDim2.new(1, 0, 0, 16), UDim2.new(0, 0, 0, 4), Color3.fromRGB(110, 225, 255), 11, Enum.Font.GothamBlack)
-local gpsStatusLabel = createLabel(scroll, "GpsStatus", "Pontos mapeados: 0 | Waypoints: 0", UDim2.new(0.92, 0, 0, 16), UDim2.new(0.04, 0, 0, 21), Color3.fromRGB(185, 195, 215), 10, Enum.Font.GothamMedium)
+createLabel(scroll, "GpsHeader", "MAPA COMPLETO & WAYPOINTS", UDim2.new(1, 0, 0, 16), UDim2.new(0, 0, 0, 4), Color3.fromRGB(110, 225, 255), 11, Enum.Font.GothamBlack)
+local gpsStatusLabel = createLabel(scroll, "GpsStatus", "Nós do mapa: 0 | Waypoints: 0", UDim2.new(0.92, 0, 0, 16), UDim2.new(0.04, 0, 0, 21), Color3.fromRGB(185, 195, 215), 10, Enum.Font.GothamMedium)
 
-local mapRecordBtn = createFullBtn("MAPEAR MAPA (GRAVAR ROTA): OFF", 42, 32, Color3.fromRGB(45, 95, 160))
+local scanFullMapBtn = createFullBtn("ESCANEAR MAPA INTEIRO (ESTRADAS)", 40, 32, Color3.fromRGB(35, 130, 185))
+local mapRecordBtn = createFullBtn("GRAVAR ROTA AO DIRIGIR: OFF", 78, 30, Color3.fromRGB(45, 95, 160))
 
 local wpNameInput = Instance.new("TextBox")
 wpNameInput.Size = UDim2.new(0.54, 0, 0, 30)
-wpNameInput.Position = UDim2.new(0.04, 0, 0, 80)
+wpNameInput.Position = UDim2.new(0.04, 0, 0, 114)
 wpNameInput.BackgroundColor3 = Color3.fromRGB(30, 30, 44)
 wpNameInput.Text = ""
 wpNameInput.PlaceholderText = "Nome do Waypoint..."
@@ -251,7 +253,7 @@ Instance.new("UICorner", wpNameInput).CornerRadius = UDim.new(0, 7)
 
 local saveWpBtn = Instance.new("TextButton")
 saveWpBtn.Size = UDim2.new(0.36, 0, 0, 30)
-saveWpBtn.Position = UDim2.new(0.60, 0, 0, 80)
+saveWpBtn.Position = UDim2.new(0.60, 0, 0, 114)
 saveWpBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 95)
 saveWpBtn.Text = "+ SALVAR WP"
 saveWpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -261,45 +263,45 @@ saveWpBtn.BorderSizePixel = 0
 saveWpBtn.Parent = scroll
 Instance.new("UICorner", saveWpBtn).CornerRadius = UDim.new(0, 7)
 
-local selectWpBtn = createFullBtn("DESTINO: NENHUM WAYPOINT", 116, 30, Color3.fromRGB(55, 55, 78))
-local autoPilotBtn = createFullBtn("TESLA AUTOPILOT: OFF", 152, 32, Color3.fromRGB(40, 135, 90))
-local clearMapBtn = createFullBtn("LIMPAR MAPA E WAYPOINTS", 190, 28, Color3.fromRGB(120, 48, 55))
+local selectWpBtn = createFullBtn("DESTINO: NENHUM WAYPOINT", 150, 30, Color3.fromRGB(55, 55, 78))
+local autoPilotBtn = createFullBtn("TESLA AUTOPILOT: OFF", 186, 32, Color3.fromRGB(40, 135, 90))
+local clearMapBtn = createFullBtn("LIMPAR MAPA E WAYPOINTS", 224, 28, Color3.fromRGB(120, 48, 55))
 
-createDivider(scroll, 226)
+createDivider(scroll, 260)
 
 -- ==========================================
 -- SLIDERS
 -- ==========================================
-createLabel(scroll, "TurboTitle", "TURBO MULTIPLICADOR (1x - 5x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 234), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local turboValLabel = createLabel(scroll, "TurboValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 248), Color3.fromRGB(0, 220, 255), 12, Enum.Font.GothamBlack)
-local turboTrack, turboFill, turboKnob = createSlider(scroll, 267, 0, Color3.fromRGB(0, 170, 255))
+createLabel(scroll, "TurboTitle", "TURBO MULTIPLICADOR (1x - 5x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 268), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local turboValLabel = createLabel(scroll, "TurboValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 282), Color3.fromRGB(0, 220, 255), 12, Enum.Font.GothamBlack)
+local turboTrack, turboFill, turboKnob = createSlider(scroll, 301, 0, Color3.fromRGB(0, 170, 255))
 
-createLabel(scroll, "SuspTitle", "ALTURA DA SUSPENSÃO (-1.0 a +1.5)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 284), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local suspValLabel = createLabel(scroll, "SuspValue", "0.00 (Normal)", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 298), Color3.fromRGB(100, 255, 170), 12, Enum.Font.GothamBlack)
-local suspTrack, suspFill, suspKnob = createSlider(scroll, 317, 0.4, Color3.fromRGB(50, 210, 130))
+createLabel(scroll, "SuspTitle", "ALTURA DA SUSPENSÃO (-1.0 a +1.5)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 318), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local suspValLabel = createLabel(scroll, "SuspValue", "0.00 (Normal)", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 332), Color3.fromRGB(100, 255, 170), 12, Enum.Font.GothamBlack)
+local suspTrack, suspFill, suspKnob = createSlider(scroll, 351, 0.4, Color3.fromRGB(50, 210, 130))
 
-createLabel(scroll, "BounceSpeedTitle", "VELOCIDADE DO BOUNCE (1.0x - 5.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 334), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local bounceSpeedValLabel = createLabel(scroll, "BounceSpeedValue", "2.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 348), Color3.fromRGB(255, 200, 80), 12, Enum.Font.GothamBlack)
-local bounceSpeedTrack, bounceSpeedFill, bounceSpeedKnob = createSlider(scroll, 367, 0.25, Color3.fromRGB(225, 165, 45))
+createLabel(scroll, "BounceSpeedTitle", "VELOCIDADE DO BOUNCE (1.0x - 5.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 368), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local bounceSpeedValLabel = createLabel(scroll, "BounceSpeedValue", "2.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 382), Color3.fromRGB(255, 200, 80), 12, Enum.Font.GothamBlack)
+local bounceSpeedTrack, bounceSpeedFill, bounceSpeedKnob = createSlider(scroll, 401, 0.25, Color3.fromRGB(225, 165, 45))
 
-createLabel(scroll, "BounceDistTitle", "DISTÂNCIA DO BOUNCE (0.05 - 0.60)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 384), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local bounceDistValLabel = createLabel(scroll, "BounceDistValue", "0.12", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 398), Color3.fromRGB(255, 140, 190), 12, Enum.Font.GothamBlack)
-local bounceDistTrack, bounceDistFill, bounceDistKnob = createSlider(scroll, 417, 0.127, Color3.fromRGB(215, 95, 155))
+createLabel(scroll, "BounceDistTitle", "DISTÂNCIA DO BOUNCE (0.05 - 0.60)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 418), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local bounceDistValLabel = createLabel(scroll, "BounceDistValue", "0.12", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 432), Color3.fromRGB(255, 140, 190), 12, Enum.Font.GothamBlack)
+local bounceDistTrack, bounceDistFill, bounceDistKnob = createSlider(scroll, 451, 0.127, Color3.fromRGB(215, 95, 155))
 
-createLabel(scroll, "StiffTitle", "RIGIDEZ DA SUSPENSÃO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 434), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local stiffValLabel = createLabel(scroll, "StiffValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 448), Color3.fromRGB(160, 190, 255), 12, Enum.Font.GothamBlack)
-local stiffTrack, stiffFill, stiffKnob = createSlider(scroll, 467, 0.333, Color3.fromRGB(100, 140, 240))
+createLabel(scroll, "StiffTitle", "RIGIDEZ DA SUSPENSÃO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 468), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local stiffValLabel = createLabel(scroll, "StiffValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 482), Color3.fromRGB(160, 190, 255), 12, Enum.Font.GothamBlack)
+local stiffTrack, stiffFill, stiffKnob = createSlider(scroll, 501, 0.333, Color3.fromRGB(100, 140, 240))
 
-createLabel(scroll, "DampTitle", "AMORTECIMENTO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 484), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
-local dampValLabel = createLabel(scroll, "DampValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 498), Color3.fromRGB(180, 240, 160), 12, Enum.Font.GothamBlack)
-local dampTrack, dampFill, dampKnob = createSlider(scroll, 517, 0.333, Color3.fromRGB(110, 195, 110))
+createLabel(scroll, "DampTitle", "AMORTECIMENTO (0.5x - 2.0x)", UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 0, 518), Color3.fromRGB(180, 180, 200), 9.5, Enum.Font.GothamBold)
+local dampValLabel = createLabel(scroll, "DampValue", "1.0x", UDim2.new(1, 0, 0, 15), UDim2.new(0, 0, 0, 532), Color3.fromRGB(180, 240, 160), 12, Enum.Font.GothamBlack)
+local dampTrack, dampFill, dampKnob = createSlider(scroll, 551, 0.333, Color3.fromRGB(110, 195, 110))
 
-createDivider(scroll, 536)
+createDivider(scroll, 570)
 
 -- CRUISE / VELOCIDADE DO AUTOPILOT
 local cruiseInput = Instance.new("TextBox")
 cruiseInput.Size = UDim2.new(0.28, 0, 0, 30)
-cruiseInput.Position = UDim2.new(0.04, 0, 0, 544)
+cruiseInput.Position = UDim2.new(0.04, 0, 0, 578)
 cruiseInput.BackgroundColor3 = Color3.fromRGB(30, 30, 42)
 cruiseInput.Text = tostring(targetCruiseSpeed)
 cruiseInput.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -311,7 +313,7 @@ Instance.new("UICorner", cruiseInput).CornerRadius = UDim.new(0, 7)
 
 local cruiseBtn = Instance.new("TextButton")
 cruiseBtn.Size = UDim2.new(0.62, 0, 0, 30)
-cruiseBtn.Position = UDim2.new(0.34, 0, 0, 544)
+cruiseBtn.Position = UDim2.new(0.34, 0, 0, 578)
 cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
 cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
 cruiseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -321,10 +323,10 @@ cruiseBtn.BorderSizePixel = 0
 cruiseBtn.Parent = scroll
 Instance.new("UICorner", cruiseBtn).CornerRadius = UDim.new(0, 7)
 
-createDivider(scroll, 582)
+createDivider(scroll, 616)
 
 -- BOTÕES GRANDES
-local btnY = 590
+local btnY = 624
 local function nextFullBtn(text, bgColor)
 	local b = createFullBtn(text, btnY, 31, bgColor)
 	btnY = btnY + 36
@@ -406,7 +408,7 @@ local function setSignalMode(mode)
 		blinkTimer = 0
 	else
 		signalMode = mode
-		blinkTimer = 0.45 -- pisca imediatamente ao apertar
+		blinkTimer = 0.45
 		blinkOn = true
 	end
 end
@@ -426,7 +428,7 @@ local function updateCarTurnLights(car, showLeft, showRight)
 			if isTurn and (isLeft or isRight) then
 				local active = (isLeft and showLeft) or (isRight and showRight)
 				part.Color = active and amber or offColor
-				if part:IsA("NeonPart") or part.Material == Enum.Material.Neon then
+				if part.Material == Enum.Material.Neon then
 					part.Material = active and Enum.Material.Neon or Enum.Material.SmoothPlastic
 				end
 			end
@@ -468,14 +470,14 @@ local function updateSignalHud(dt, car)
 end
 
 -- ==========================================
--- FUNÇÕES DO TESLA GPS / MAPEAMENTO DE ROTA
+-- MAPEAMENTO AUTOMÁTICO DO MAPA + WAYPOINTS
 -- ==========================================
 local function updateGpsLabel(customMsg)
 	if customMsg then
 		gpsStatusLabel.Text = customMsg
 		return
 	end
-	gpsStatusLabel.Text = string.format("Pontos mapeados: %d | Waypoints: %d", #mapNodes, #savedWaypoints)
+	gpsStatusLabel.Text = string.format("Nós do mapa: %d | Waypoints: %d", #mapNodes, #savedWaypoints)
 end
 
 local function findNearestNodeIndex(pos)
@@ -491,6 +493,58 @@ local function findNearestNodeIndex(pos)
 	return bestIdx, bestDist
 end
 
+local function addMapNodeIfSpaced(pos, minSpacing)
+	local spacing = minSpacing or 22
+	for _, existing in ipairs(mapNodes) do
+		if (existing - pos).Magnitude < spacing then
+			return false
+		end
+	end
+	table.insert(mapNodes, pos)
+	return true
+end
+
+-- Escaneia Organizamento (Mapa Completo) / Estradas/EnfeitesEstrada e gera nós da malha viária
+local function scanFullMapRoads()
+	local orgFolder = Workspace:FindFirstChild("Organizamento (Mapa Completo)")
+	local roadsFolder = orgFolder and orgFolder:FindFirstChild("Estradas/EnfeitesEstrada")
+
+	if not roadsFolder then
+		updateGpsLabel("Pasta Estradas/EnfeitesEstrada não encontrada!")
+		return
+	end
+
+	local addedCount = 0
+	for _, desc in ipairs(roadsFolder:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			-- Ignora muros e partes finas/verticais demais (postes, muros, paredes)
+			local isInsideMuros = desc:FindFirstAncestor("MUROS") ~= nil
+			local sz = desc.Size
+			local isRoadLike = (not isInsideMuros) and (math.max(sz.X, sz.Z) >= 8) and (sz.Y <= 12)
+
+			if isRoadLike then
+				local center = desc.Position + Vector3.new(0, math.max(1.5, sz.Y * 0.5 + 1.5), 0)
+				if addMapNodeIfSpaced(center, 24) then
+					addedCount = addedCount + 1
+				end
+
+				-- Se a peça de estrada/avenida for comprida, adiciona nós nas extremidades também
+				local len = math.max(sz.X, sz.Z)
+				if len >= 36 then
+					local half = (len * 0.5) - 6
+					local axisVec = (sz.X >= sz.Z) and desc.CFrame.RightVector or desc.CFrame.LookVector
+					local pA = center + (axisVec * half)
+					local pB = center - (axisVec * half)
+					if addMapNodeIfSpaced(pA, 22) then addedCount = addedCount + 1 end
+					if addMapNodeIfSpaced(pB, 22) then addedCount = addedCount + 1 end
+				end
+			end
+		end
+	end
+
+	updateGpsLabel(string.format("Mapa escaneado! +%d nós (%d total)", addedCount, #mapNodes))
+end
+
 local function buildRouteToWaypoint(startPosVec, goalPosVec)
 	local route = {}
 
@@ -498,7 +552,7 @@ local function buildRouteToWaypoint(startPosVec, goalPosVec)
 		local startIdx, startDist = findNearestNodeIndex(startPosVec)
 		local goalIdx, goalDist = findNearestNodeIndex(goalPosVec)
 
-		if startIdx and goalIdx and startDist < 180 and goalDist < 180 then
+		if startIdx and goalIdx and startDist < 260 and goalDist < 260 then
 			local n = #mapNodes
 			local dist = {}
 			local prev = {}
@@ -521,7 +575,7 @@ local function buildRouteToWaypoint(startPosVec, goalPosVec)
 				for v = 1, n do
 					if not visited[v] then
 						local edgeLen = (mapNodes[u] - mapNodes[v]).Magnitude
-						if edgeLen <= 65 then
+						if edgeLen <= 95 then
 							local alt = dist[u] + edgeLen
 							if alt < dist[v] then
 								dist[v] = alt
@@ -563,14 +617,18 @@ local function buildRouteToWaypoint(startPosVec, goalPosVec)
 	return route
 end
 
+scanFullMapBtn.MouseButton1Click:Connect(function()
+	scanFullMapRoads()
+end)
+
 mapRecordBtn.MouseButton1Click:Connect(function()
 	isMapping = not isMapping
 	if isMapping then
 		lastRecordedNode = nil
-		mapRecordBtn.Text = "MAPEAR MAPA (GRAVANDO...): ON"
+		mapRecordBtn.Text = "GRAVAR ROTA AO DIRIGIR: ON"
 		mapRecordBtn.BackgroundColor3 = Color3.fromRGB(215, 70, 70)
 	else
-		mapRecordBtn.Text = "MAPEAR MAPA (GRAVAR ROTA): OFF"
+		mapRecordBtn.Text = "GRAVAR ROTA AO DIRIGIR: OFF"
 		mapRecordBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 160)
 	end
 	updateGpsLabel()
@@ -584,7 +642,7 @@ saveWpBtn.MouseButton1Click:Connect(function()
 		wpName = "Destino " .. tostring(#savedWaypoints + 1)
 	end
 	table.insert(savedWaypoints, { name = wpName, pos = mainPart.Position })
-	table.insert(mapNodes, mainPart.Position)
+	addMapNodeIfSpaced(mainPart.Position, 10)
 	selectedWaypointIndex = #savedWaypoints
 	selectWpBtn.Text = "DESTINO: " .. wpName
 	wpNameInput.Text = ""
@@ -629,6 +687,10 @@ autoPilotBtn.MouseButton1Click:Connect(function()
 		return
 	end
 
+	if #mapNodes == 0 then
+		scanFullMapRoads()
+	end
+
 	local mainPart = currentSeat.Parent.PrimaryPart or currentSeat
 	local targetWp = savedWaypoints[selectedWaypointIndex]
 	activeRoute = buildRouteToWaypoint(mainPart.Position, targetWp.pos)
@@ -640,7 +702,7 @@ autoPilotBtn.MouseButton1Click:Connect(function()
 
 	autoPilotBtn.Text = "TESLA AUTOPILOT: ON"
 	autoPilotBtn.BackgroundColor3 = Color3.fromRGB(220, 120, 30)
-	updateGpsLabel("Tesla Autopilot -> " .. targetWp.name)
+	updateGpsLabel("Tesla Autopilot -> " .. targetWp.name .. " (" .. #activeRoute .. " pts)")
 end)
 
 clearMapBtn.MouseButton1Click:Connect(function()
@@ -829,13 +891,11 @@ local function applyVehiclePhysics(seat, dt)
 	local steerLeft = UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left)
 	local steerRight = UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right)
 
-	-- GRAVAÇÃO DE PONTOS DO MAPA
+	-- GRAVAÇÃO MANUAL DE PONTOS AO DIRIGIR
 	if isMapping then
 		local nowPos = mainPart.Position
 		if not lastRecordedNode or (nowPos - lastRecordedNode).Magnitude >= 25 then
-			local _, nearestDist = findNearestNodeIndex(nowPos)
-			if not nearestDist or nearestDist >= 18 then
-				table.insert(mapNodes, nowPos)
+			if addMapNodeIfSpaced(nowPos, 18) then
 				updateGpsLabel()
 			end
 			lastRecordedNode = nowPos
@@ -855,7 +915,7 @@ local function applyVehiclePhysics(seat, dt)
 			local toTarget = Vector3.new(targetPos.X - mainPart.Position.X, 0, targetPos.Z - mainPart.Position.Z)
 			local distToNode = toTarget.Magnitude
 
-			if distToNode < 14 then
+			if distToNode < 16 then
 				currentRouteStep = currentRouteStep + 1
 				if currentRouteStep > #activeRoute then
 					mainPart.AssemblyLinearVelocity = Vector3.new(0, currentVel.Y, 0)
@@ -875,7 +935,6 @@ local function applyVehiclePhysics(seat, dt)
 				local sideDot = flatRight:Dot(desiredDir)
 				local forwardDot = flatForward:Dot(desiredDir)
 
-				-- Seta automática ao detectar curva relevante (se não estiver em HAZARD manual)
 				if signalMode ~= "HAZARD" then
 					if sideDot < -0.18 then
 						signalMode = "LEFT"
@@ -893,7 +952,6 @@ local function applyVehiclePhysics(seat, dt)
 				seat.SteerFloat = steerCmd
 				seat.ThrottleFloat = 1
 
-				-- Controle de velocidade estilo Tesla (desacelera antes da curva e retoma na reta)
 				local turnFactor = math.clamp(math.abs(sideDot) * 1.35, 0, 0.72)
 				local curveTargetKmh = math.max(30, autopilotSpeed * (1 - turnFactor))
 				local targetStuds = curveTargetKmh / 0.91
