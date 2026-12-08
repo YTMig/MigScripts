@@ -85,7 +85,7 @@ local lastAccelState = false
 local antiLagCooldown = 0
 local defaultFov = (workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView) or 70
 
--- Cache de peças do veículo atual (mantém todas as funções sem queda de FPS)
+-- Cache de peças do veículo atual
 local carCache = {
 	car = nil,
 	springs = {},
@@ -102,7 +102,6 @@ local blinkOn = false
 local lastAppliedLeft = nil
 local lastAppliedRight = nil
 
--- Limpeza de instância anterior
 if playerGui:FindFirstChild("ZeroToHundredGui") then
 	playerGui.ZeroToHundredGui:Destroy()
 end
@@ -395,6 +394,42 @@ local function ensureCarCache(car)
 end
 
 -- ==========================================
+-- LEITURA DO ESTADO DO A-CHASSIS (MOTOR E MARCHA)
+-- ==========================================
+local function getVehicleDriveState(seat)
+	local interface = playerGui:FindFirstChild("A-Chassis Interface")
+	local values = interface and interface:FindFirstChild("Values")
+
+	if values then
+		local isOnObj = values:FindFirstChild("IsOn")
+		local rpmObj = values:FindFirstChild("RPM")
+		local gearObj = values:FindFirstChild("Gear")
+		local throttleObj = values:FindFirstChild("Throttle")
+
+		local engineOn = true
+		if isOnObj and isOnObj:IsA("BoolValue") then
+			engineOn = isOnObj.Value
+		elseif rpmObj and rpmObj:IsA("NumberValue") then
+			engineOn = rpmObj.Value > 50
+		end
+
+		local gear = 1
+		if gearObj and (gearObj:IsA("IntValue") or gearObj:IsA("NumberValue")) then
+			gear = gearObj.Value
+		end
+
+		local throttle = 0
+		if throttleObj and throttleObj:IsA("NumberValue") then
+			throttle = throttleObj.Value
+		end
+
+		return true, engineOn, gear, throttle
+	end
+
+	return false, true, nil, seat and seat.ThrottleFloat or 0
+end
+
+-- ==========================================
 -- BARRINHA DE MINIMIZAR / REABRIR
 -- ==========================================
 toggleBtn.MouseButton1Click:Connect(function()
@@ -678,6 +713,12 @@ local function updateLimiterVisual()
 	end
 end
 
+local function disableCruise()
+	cruiseEnabled = false
+	cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
+	cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
+end
+
 -- ==========================================
 -- FÍSICA PRINCIPAL DO VEÍCULO
 -- ==========================================
@@ -694,19 +735,38 @@ local function applyVehiclePhysics(seat, dt)
 
 	seat.MaxSpeed = 9999
 
-	local forwardVector = mainPart.CFrame.LookVector
-	local rightVector = mainPart.CFrame.RightVector
-	local upVector = mainPart.CFrame.UpVector
+	-- Direção sempre baseada no VehicleSeat (evita PrimaryPart invertida)
+	local forwardVector = seat.CFrame.LookVector
+	local rightVector = seat.CFrame.RightVector
+	local upVector = seat.CFrame.UpVector
 	local currentVel = mainPart.AssemblyLinearVelocity
 	local currentSpeedKmh = getPhysicalSpeed(seat)
 
-	local isAccelerating = UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up)
-	local isReversing = UserInputService:IsKeyDown(Enum.KeyCode.S) or UserInputService:IsKeyDown(Enum.KeyCode.Down)
-	local isBraking = isReversing or UserInputService:IsKeyDown(Enum.KeyCode.Space)
+	local hasAChassis, engineOn, gear, throttleVal = getVehicleDriveState(seat)
+
+	local keyW = UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+	local keyS = UserInputService:IsKeyDown(Enum.KeyCode.S) or UserInputService:IsKeyDown(Enum.KeyCode.Down)
+	local isBraking = UserInputService:IsKeyDown(Enum.KeyCode.Space) or (keyS and (not hasAChassis or gear >= 0))
 	local holdingPanic = panicStopEnabled and UserInputService:IsKeyDown(Enum.KeyCode.F)
 
 	local steerLeft = UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left)
 	local steerRight = UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right)
+
+	local isForwardDrive = false
+	local isReverseDrive = false
+
+	if hasAChassis then
+		if engineOn and gear ~= 0 then
+			if gear > 0 then
+				isForwardDrive = (throttleVal > 0.05) or keyW
+			elseif gear < 0 then
+				isReverseDrive = (throttleVal > 0.05) or keyW or keyS
+			end
+		end
+	else
+		isForwardDrive = (throttleVal > 0.05) or (keyW and not keyS)
+		isReverseDrive = (throttleVal < -0.05) or (keyS and not keyW)
+	end
 
 	local vel = currentVel
 
@@ -718,7 +778,7 @@ local function applyVehiclePhysics(seat, dt)
 		end
 	end
 
-	-- MERCEDES MAYBACH BOUNCE MODE (agora usando cache sem queda de FPS)
+	-- MERCEDES MAYBACH BOUNCE MODE
 	if maybachBounceEnabled then
 		bounceTimer = bounceTimer + dt * (1.6 * bounceSpeed)
 		local bounceWave = math.sin(bounceTimer)
@@ -760,7 +820,7 @@ local function applyVehiclePhysics(seat, dt)
 		vel = vel - (rightVector * lateralSpeed * math.clamp(4.5 * dt, 0, 0.8))
 	end
 
-	-- CONTRA-ESTERÇO ASSISTIDO (no eixo UpVector do carro)
+	-- CONTRA-ESTERÇO ASSISTIDO
 	if counterSteerEnabled and currentSpeedKmh > 30 then
 		local lateralSpeed = vel:Dot(rightVector)
 		if math.abs(lateralSpeed) > 6 and not steerLeft and not steerRight then
@@ -769,7 +829,7 @@ local function applyVehiclePhysics(seat, dt)
 		end
 	end
 
-	-- ÂNGULO DE ESTERÇO EXTRA (no eixo UpVector do carro)
+	-- ÂNGULO DE ESTERÇO EXTRA
 	if extraLockEnabled and currentSpeedKmh > 5 then
 		if steerLeft then
 			mainPart.AssemblyAngularVelocity = mainPart.AssemblyAngularVelocity + (upVector * 1.35 * dt * 10)
@@ -778,28 +838,30 @@ local function applyVehiclePhysics(seat, dt)
 		end
 	end
 
-	-- AWD ASSIST
-	if awdAssistEnabled and isAccelerating and vel.Y < -2 then
-		vel = vel + (forwardVector * 18 * dt) + (upVector * 6 * dt)
+	-- AWD ASSIST (apenas com motor ligado e marcha engatada)
+	if awdAssistEnabled and vel.Y < -2 then
+		if isForwardDrive then
+			vel = vel + (forwardVector * 18 * dt) + (upVector * 6 * dt)
+		elseif isReverseDrive then
+			vel = vel - (forwardVector * 18 * dt) + (upVector * 6 * dt)
+		end
 	end
 
-	-- BOOST DE RÉ
-	if reverseBoostEnabled and isReversing and currentSpeedKmh < 90 then
+	-- BOOST DE RÉ (apenas quando realmente está dando ré)
+	if reverseBoostEnabled and isReverseDrive and currentSpeedKmh < 90 then
 		vel = vel - (forwardVector * 35 * dt)
 	end
 
-	-- ANTI-LAG (com cooldown para não disparar múltiplas vezes)
-	if antiLagEnabled and isAccelerating and not lastAccelState and antiLagCooldown <= 0 then
+	-- ANTI-LAG (apenas com motor ligado e marcha engatada)
+	if antiLagEnabled and isForwardDrive and not lastAccelState and antiLagCooldown <= 0 then
 		vel = vel + (forwardVector * 12)
 		antiLagCooldown = 0.6
 	end
 
 	-- CRUISE DE VELOCIDADE vs ACELERAÇÃO MANUAL
 	if cruiseEnabled then
-		if isBraking then
-			cruiseEnabled = false
-			cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
-			cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
+		if isBraking or (hasAChassis and (not engineOn or gear <= 0)) then
+			disableCruise()
 		else
 			local targetStuds = targetCruiseSpeed / 0.91
 			local horizontalVel = Vector3.new(vel.X, 0, vel.Z)
@@ -811,7 +873,7 @@ local function applyVehiclePhysics(seat, dt)
 				vel = Vector3.new(desiredHorizontalVel.X, vel.Y, desiredHorizontalVel.Z)
 			end
 		end
-	elseif isAccelerating then
+	elseif isForwardDrive then
 		local accelRate = 0
 		if lowEndTorqueEnabled and currentSpeedKmh < 80 then
 			accelRate = accelRate + 36
@@ -866,7 +928,7 @@ local function applyVehiclePhysics(seat, dt)
 		end
 	end
 
-	lastAccelState = isAccelerating
+	lastAccelState = isForwardDrive
 end
 
 -- ==========================================
@@ -882,12 +944,6 @@ local function stop0100Test()
 	startTestBtn.BackgroundColor3 = Color3.fromRGB(0, 122, 255)
 	status0100Label.Text = "Pronto para medir"
 	status0100Label.TextColor3 = Color3.fromRGB(150, 150, 165)
-end
-
-local function disableCruise()
-	cruiseEnabled = false
-	cruiseBtn.Text = "CRUISE VELOCIDADE: OFF"
-	cruiseBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
 end
 
 flipBtn.MouseButton1Click:Connect(function()
@@ -1121,7 +1177,6 @@ local function onRender(rawDt)
 	if testArmed then
 		if speedKmh == 0 then
 			if isMeasuring and reachedLaunchSpeed then
-				-- Aborta e reinicia automaticamente se o carro parou no meio do teste
 				isMeasuring = false
 				reached100 = false
 				reachedLaunchSpeed = false
